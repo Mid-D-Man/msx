@@ -5,8 +5,8 @@
 //! NOTICE: see docs/guide/layers.md, section "Filter graph". A graph is the
 //! form of an SVG `<filter>` that a chain of single input effects cannot say:
 //! `feFlood`, `feComposite`, `feMerge`, `feBlend`, `feComponentTransfer`,
-//! `feMorphology`, `feTile`, `feConvolveMatrix`, named results and primitive
-//! regions. Wire version 3.
+//! `feMorphology`, `feTile`, `feConvolveMatrix`, `feTurbulence`,
+//! `feDisplacementMap`, named results and primitive regions. Wire version 3.
 //!
 //! The result of the graph is the result of its last node. A node can only
 //! read nodes before it, so a graph has no cycles and is evaluated in order.
@@ -114,6 +114,43 @@ impl ConvolveEdge {
     }
 }
 
+/// A color channel, the one `feDisplacementMap` reads for an axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorChannel {
+    R,
+    G,
+    B,
+    A,
+}
+
+impl ColorChannel {
+    /// The name used in `.msx` source: `r`, `g`, `b` or `a`.
+    pub fn source_name(self) -> &'static str {
+        match self {
+            ColorChannel::R => "r",
+            ColorChannel::G => "g",
+            ColorChannel::B => "b",
+            ColorChannel::A => "a",
+        }
+    }
+
+    /// The inverse of `source_name`, in either case.
+    pub fn from_source_name(s: &str) -> Option<ColorChannel> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "r" => Some(ColorChannel::R),
+            "g" => Some(ColorChannel::G),
+            "b" => Some(ColorChannel::B),
+            "a" => Some(ColorChannel::A),
+            _ => Option::None,
+        }
+    }
+
+    /// The channel as a number from 0 (red) to 3 (alpha).
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
 /// One channel of `feComponentTransfer`, on straight values in 0 to 1.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TransferFn {
@@ -211,14 +248,28 @@ pub enum FilterOp {
         edge: ConvolveEdge,
         preserve_alpha: bool,
     },
+    /// `feTurbulence`: Perlin noise of the SVG reference code, in the four
+    /// channels. `fractal` sums the octaves (`fractalNoise`) instead of their
+    /// absolute values. The frequencies are cycles per unit of the layer. With
+    /// `stitch` the noise tiles over the region of the node. `origin` is where
+    /// the layer origin lies in pixels, `(0, 0)` in a stored graph. `scaled`
+    /// turns the frequencies into cycles per pixel and sets it.
+    Turbulence { fractal: bool, base_x: f64, base_y: f64, octaves: u8, seed: i32, stitch: bool, origin: (f64, f64) },
+    /// `feDisplacementMap`: each pixel of `input` is read from the place that
+    /// the channel `x` and `y` of `map` (on straight values) point to, up to
+    /// half of `scale_x` and `scale_y` away. A place outside the buffer reads
+    /// as transparent. The map is read in the space of the node and the result
+    /// keeps the space of `input`.
+    DisplacementMap { input: FilterInput, map: FilterInput, scale_x: f64, scale_y: f64, x: ColorChannel, y: ColorChannel },
 }
 
 impl FilterOp {
     /// Every input the op reads.
     pub fn inputs(&self) -> Vec<FilterInput> {
         match self {
-            FilterOp::Flood { .. } => Vec::new(),
+            FilterOp::Flood { .. } | FilterOp::Turbulence { .. } => Vec::new(),
             FilterOp::Composite { a, b, .. } | FilterOp::Blend { a, b, .. } => vec![*a, *b],
+            FilterOp::DisplacementMap { input, map, .. } => vec![*input, *map],
             FilterOp::Merge { inputs } => inputs.clone(),
             FilterOp::Offset { input, .. }
             | FilterOp::Blur { input, .. }
@@ -243,6 +294,8 @@ impl FilterOp {
             FilterOp::Morphology { .. } => "morphology",
             FilterOp::Tile { .. } => "tile",
             FilterOp::ConvolveMatrix { .. } => "convolve_matrix",
+            FilterOp::Turbulence { .. } => "turbulence",
+            FilterOp::DisplacementMap { .. } => "displacement_map",
         }
     }
 }
@@ -332,6 +385,8 @@ impl FilterGraph {
                 FilterOp::ColorMatrix { values, .. } => finite(values),
                 FilterOp::Morphology { rx, ry, .. } => finite(&[*rx, *ry]) && *rx >= 0.0 && *ry >= 0.0,
                 FilterOp::Tile { .. } => true,
+                FilterOp::Turbulence { base_x, base_y, origin, .. } => finite(&[*base_x, *base_y, origin.0, origin.1]) && *base_x >= 0.0 && *base_y >= 0.0,
+                FilterOp::DisplacementMap { scale_x, scale_y, .. } => finite(&[*scale_x, *scale_y]),
                 FilterOp::ConvolveMatrix { columns, rows, kernel, divisor, bias, target_x, target_y, .. } => {
                     *columns >= 1
                         && *rows >= 1
@@ -376,6 +431,16 @@ impl FilterGraph {
                         let (rx, ry) = scale_blur(*rx, *ry, m);
                         FilterOp::Morphology { input: *input, dilate: *dilate, rx, ry }
                     }
+                    FilterOp::Turbulence { fractal, base_x, base_y, octaves, seed, stitch, .. } => {
+                        // The scale is the length of each row of the matrix, so the noise
+                        // follows the layer the way a resampled picture would.
+                        let (sx, sy) = (m.a.hypot(m.c), m.b.hypot(m.d));
+                        let (base_x, base_y) = if sx > 0.0 && sy > 0.0 { (base_x / sx, base_y / sy) } else { (0.0, 0.0) };
+                        FilterOp::Turbulence { fractal: *fractal, base_x, base_y, octaves: *octaves, seed: *seed, stitch: *stitch, origin: (m.e, m.f) }
+                    }
+                    FilterOp::DisplacementMap { input, map, scale_x, scale_y, x, y } => {
+                        FilterOp::DisplacementMap { input: *input, map: *map, scale_x: scale_x * m.a.hypot(m.c), scale_y: scale_y * m.b.hypot(m.d), x: *x, y: *y }
+                    }
                     other => other.clone(),
                 };
                 FilterNode { op, region: node.region.map(|r| r.transformed(m)), linear: node.linear }
@@ -393,6 +458,7 @@ impl FilterGraph {
                 FilterOp::Offset { dx, dy, .. } => dx.abs().max(dy.abs()),
                 FilterOp::Morphology { dilate: true, rx, ry, .. } => rx.max(*ry).max(0.0),
                 FilterOp::ConvolveMatrix { columns, rows, .. } => f64::from(*columns.max(rows)),
+                FilterOp::DisplacementMap { scale_x, scale_y, .. } => scale_x.abs().max(scale_y.abs()) * 0.5,
                 _ => 0.0,
             })
             .sum()
@@ -578,5 +644,65 @@ mod tests {
         assert!(close(*rx, 5.0) && close(*ry, 2.0), "{rx} {ry}");
         assert_eq!(s.nodes[1].region, None);
         assert!(g.max_extent() > 15.0);
+    }
+
+    fn noise(base_x: f64, base_y: f64) -> FilterOp {
+        FilterOp::Turbulence { fractal: false, base_x, base_y, octaves: 2, seed: 7, stitch: false, origin: (0.0, 0.0) }
+    }
+
+    #[test]
+    fn channels_have_a_source_name_that_reads_back() {
+        for c in [ColorChannel::R, ColorChannel::G, ColorChannel::B, ColorChannel::A] {
+            assert_eq!(ColorChannel::from_source_name(c.source_name()), Some(c));
+            assert_eq!(ColorChannel::from_source_name(&c.source_name().to_uppercase()), Some(c));
+        }
+        assert_eq!(ColorChannel::from_source_name(" g "), Some(ColorChannel::G));
+        assert_eq!(ColorChannel::from_source_name("x"), None);
+        assert_eq!((ColorChannel::R.index(), ColorChannel::A.index()), (0, 3));
+    }
+
+    #[test]
+    fn turbulence_has_no_input_and_displacement_reads_two() {
+        assert!(noise(0.1, 0.1).inputs().is_empty());
+        let d = FilterOp::DisplacementMap { input: FilterInput::SourceGraphic, map: FilterInput::Node(0), scale_x: 4.0, scale_y: 4.0, x: ColorChannel::R, y: ColorChannel::G };
+        assert_eq!(d.inputs(), vec![FilterInput::SourceGraphic, FilterInput::Node(0)]);
+        assert_eq!((noise(0.0, 0.0).source_name(), d.source_name()), ("turbulence", "displacement_map"));
+        // The map is an input like any other: it has to be an earlier node.
+        let late = FilterOp::DisplacementMap { input: FilterInput::SourceGraphic, map: FilterInput::Node(1), scale_x: 1.0, scale_y: 1.0, x: ColorChannel::A, y: ColorChannel::A };
+        let g = FilterGraph { nodes: vec![flood(), FilterNode::new(late)] };
+        assert!(g.validate().unwrap_err().contains("not before it"));
+    }
+
+    #[test]
+    fn noise_frequencies_and_displacement_scales_are_finite_and_not_negative() {
+        let ok = |op: FilterOp| FilterGraph { nodes: vec![FilterNode::new(op)] }.validate();
+        assert!(ok(noise(0.0, 0.0)).is_ok() && ok(noise(0.05, 2.0)).is_ok());
+        assert!(ok(noise(-0.1, 0.1)).is_err() && ok(noise(0.1, f64::NAN)).is_err());
+        let disp = |scale_x: f64, scale_y: f64| FilterOp::DisplacementMap { input: FilterInput::SourceGraphic, map: FilterInput::SourceGraphic, scale_x, scale_y, x: ColorChannel::R, y: ColorChannel::G };
+        assert!(ok(disp(-20.0, 3.0)).is_ok(), "a negative scale flips the direction");
+        assert!(ok(disp(f64::INFINITY, 3.0)).is_err());
+    }
+
+    #[test]
+    fn scaling_turns_noise_frequencies_into_cycles_per_pixel_and_sets_the_origin() {
+        let g = FilterGraph { nodes: vec![FilterNode::new(noise(0.2, 0.1))] };
+        let s = g.scaled(&Matrix2D { a: 4.0, b: 0.0, c: 0.0, d: 2.0, e: 10.0, f: 20.0 });
+        let FilterOp::Turbulence { base_x, base_y, origin, octaves, seed, .. } = &s.nodes[0].op else { unreachable!() };
+        assert!(close(*base_x, 0.05) && close(*base_y, 0.05), "{base_x} {base_y}");
+        assert_eq!((*origin, *octaves, *seed), ((10.0, 20.0), 2, 7));
+        // A matrix that flattens the layer has no noise to show.
+        let flat = g.scaled(&Matrix2D { a: 0.0, b: 0.0, c: 0.0, d: 0.0, e: 0.0, f: 0.0 });
+        assert!(matches!(flat.nodes[0].op, FilterOp::Turbulence { base_x, base_y, .. } if base_x == 0.0 && base_y == 0.0));
+    }
+
+    #[test]
+    fn scaling_moves_displacement_by_axis_and_the_extent_is_half_the_scale() {
+        let d = FilterOp::DisplacementMap { input: FilterInput::SourceGraphic, map: FilterInput::SourceGraphic, scale_x: 10.0, scale_y: -6.0, x: ColorChannel::R, y: ColorChannel::B };
+        let g = FilterGraph { nodes: vec![FilterNode::new(d)] };
+        let s = g.scaled(&Matrix2D { a: 2.0, b: 0.0, c: 0.0, d: 3.0, e: 5.0, f: 5.0 });
+        let FilterOp::DisplacementMap { scale_x, scale_y, x, y, .. } = &s.nodes[0].op else { unreachable!() };
+        assert!(close(*scale_x, 20.0) && close(*scale_y, -18.0));
+        assert_eq!((*x, *y), (ColorChannel::R, ColorChannel::B));
+        assert!(close(g.max_extent(), 5.0) && close(s.max_extent(), 10.0));
     }
 }

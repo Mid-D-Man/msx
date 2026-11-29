@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 
-use msx_ast::{BlendMode, Color, CompositeOp, ConvolveEdge, Effect, Element, FilterGraph, FilterInput, FilterNode, FilterOp, FilterRegion, Group, Layer, TransferFn, Transform};
+use msx_ast::{BlendMode, Color, ColorChannel, CompositeOp, ConvolveEdge, Effect, Element, FilterGraph, FilterInput, FilterNode, FilterOp, FilterRegion, Group, Layer, TransferFn, Transform};
 use roxmltree::Node;
 
 use crate::color_matrix as cm;
@@ -566,6 +566,8 @@ impl<'a, 'i> Importer<'a, 'i> {
                 "feTile" => FilterOp::Tile { input: input("in") },
                 // A convolve matrix with a value that cannot work is skipped, as resvg does.
                 "feConvolveMatrix" => convolve_op(prim, input("in")).unwrap_or_else(|| passthrough(input("in"))),
+                "feTurbulence" => turbulence_op(prim),
+                "feDisplacementMap" => displacement_op(prim, input("in"), input("in2"), scale),
                 "feDropShadow" => {
                     // blur and offset the alpha of the input, color it, and put the input over it
                     let src = input("in");
@@ -606,8 +608,8 @@ impl<'a, 'i> Importer<'a, 'i> {
                         region_of = nodes.get(usize::from(*j)).and_then(|n| n.region);
                     }
                     // These work on the pixels of their region, so they get the filter region
-                    // and its edge is where the window stops.
-                    ("feMorphology" | "feConvolveMatrix", _) => {
+                    // and its edge is where the window stops. Stitched noise tiles over it.
+                    ("feMorphology" | "feConvolveMatrix" | "feTurbulence", _) => {
                         region_of = Some(FilterRegion { x: region.0, y: region.1, width: region.2, height: region.3 });
                     }
                     _ => {}
@@ -793,6 +795,45 @@ fn convolve_op(prim: &Node, input: FilterInput) -> Option<FilterOp> {
         edge,
         preserve_alpha: prim.attribute("preserveAlpha").map(str::trim) == Some("true"),
     })
+}
+
+/// `feTurbulence`. Like resvg, `baseFrequency` is one number or two and is 0 0
+/// when it is missing, malformed or negative in either place (the whole
+/// attribute is then not valid), `numOctaves` is rounded and a negative count
+/// is 1, `seed` is cut to a whole number, and a `type` other than
+/// `fractalNoise` is `turbulence`. The frequency does not follow
+/// `primitiveUnits`.
+fn turbulence_op(prim: &Node) -> FilterOp {
+    let fractal = prim.attribute("type").map(str::trim) == Some("fractalNoise");
+    let (mut base_x, mut base_y) = match prim.attribute("baseFrequency").map(number_list).as_deref() {
+        Some([n]) => (*n, *n),
+        Some([x, y]) => (*x, *y),
+        _ => (0.0, 0.0),
+    };
+    if base_x < 0.0 || base_y < 0.0 {
+        (base_x, base_y) = (0.0, 0.0);
+    }
+    let octaves = match number_attr(prim, "numOctaves").map(f64::round) {
+        None => 1,
+        Some(n) if n < 0.0 => 1,
+        Some(n) => n.min(255.0) as u8,
+    };
+    let seed = number_attr(prim, "seed").map_or(0, |v| v.trunc().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32);
+    FilterOp::Turbulence { fractal, base_x, base_y, octaves, seed, stitch: prim.attribute("stitchTiles").map(str::trim) == Some("stitch"), origin: (0.0, 0.0) }
+}
+
+/// `feDisplacementMap`. The scale is in user units, and in `objectBoundingBox`
+/// units it is multiplied by the mean of the box sides, as resvg does. A
+/// channel selector other than `R`, `G` or `B` is `A`.
+fn displacement_op(prim: &Node, input: FilterInput, map: FilterInput, scale: (f64, f64)) -> FilterOp {
+    let channel = |name: &str| match prim.attribute(name).map(str::trim) {
+        Some("R") => ColorChannel::R,
+        Some("G") => ColorChannel::G,
+        Some("B") => ColorChannel::B,
+        _ => ColorChannel::A,
+    };
+    let amount = number_attr(prim, "scale").unwrap_or(0.0) * (scale.0 + scale.1) / 2.0;
+    FilterOp::DisplacementMap { input, map, scale_x: amount, scale_y: amount, x: channel("xChannelSelector"), y: channel("yChannelSelector") }
 }
 
 /// The one amount of a color function, a number or a percentage, 1 when there

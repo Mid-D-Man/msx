@@ -8,12 +8,15 @@
 //! the last node goes back to sRGB and into the buffer. `Flood` and `Offset`
 //! keep the space of what they read or make, so the `linear` flag does not
 //! reach them. A node with a region clears everything outside it.
+//! `feTurbulence` makes noise in the space of its node (see `filter_noise.rs`),
+//! and `feDisplacementMap` moves the pixels of its input and keeps their space.
 
 use msx_ast::{BlendMode, CompositeOp, ConvolveEdge, FilterGraph, FilterInput, FilterNode, FilterOp, FilterRegion, TransferFn};
 use rayon::prelude::*;
 use tiny_skia::Pixmap;
 
 use crate::effects::{blur_rows, transpose};
+use crate::filter_noise::{noise_cells, Noise};
 
 /// A premultiplied RGBA image, four `f32` per pixel in 0 to 1.
 #[derive(Clone)]
@@ -244,7 +247,56 @@ fn evaluate(node: &FilterNode, get: &mut impl FnMut(FilterInput, Option<bool>) -
             };
             convolve(img, device_rect(width, height, node.region), width, &spec)
         }
+        FilterOp::Turbulence { fractal, base_x, base_y, octaves, seed, stitch, origin } => {
+            let rect = device_rect(width, height, node.region);
+            // The tile of stitched noise is the whole region, also where it leaves the buffer.
+            let stitch_tile = stitch.then(|| node.region.map_or((0, 0, width as i64, height as i64), covered_pixels));
+            let noise = Noise { fractal: *fractal, frequency: (*base_x, *base_y), octaves: *octaves, seed: *seed, origin: *origin, stitch_tile };
+            let mut blank = Img::transparent(len);
+            blank.linear = linear;
+            paste(&blank, width, rect, &noise_cells(rect, &noise))
+        }
+        FilterOp::DisplacementMap { input, map, scale_x, scale_y, x, y } => {
+            // The map is read in the space of the node, the picture as it is.
+            let map = get(*map, Some(linear));
+            let src = get(*input, None);
+            displacement_map(src, &map, device_rect(width, height, node.region), width, height, [*scale_x as f32, *scale_y as f32], [x.index(), y.index()])
+        }
     }
+}
+
+/// The pixels `(x0, y0, x1, y1)` a region touches, from the floor of its start
+/// to the ceil of its end. Not cut to the buffer.
+fn covered_pixels(region: FilterRegion) -> (i64, i64, i64, i64) {
+    (region.x.floor() as i64, region.y.floor() as i64, (region.x + region.width).ceil() as i64, (region.y + region.height).ceil() as i64)
+}
+
+/// Every pixel of the rectangle `rect` takes the pixel of `src` that the
+/// channels of `map` point to: `scale * (channel - 0.5)` away, rounded half
+/// away from zero. The map is read on straight values. A pixel from outside
+/// the buffer is transparent, and so is everything outside the rectangle.
+fn displacement_map(src: Img, map: &Img, rect: (usize, usize, usize, usize), width: usize, height: usize, scale: [f32; 2], channels: [usize; 2]) -> Img {
+    let (x0, y0, x1, y1) = rect;
+    let mut out = Img { data: vec![0.0; src.data.len()], linear: src.linear };
+    // An infinite scale would make a channel of one half move by NaN.
+    let scale = scale.map(|s| s.clamp(-f32::MAX, f32::MAX));
+    out.data.par_chunks_mut(width * 4).enumerate().for_each(|(y, row)| {
+        if y < y0 || y >= y1 {
+            return;
+        }
+        for x in x0..x1 {
+            let m = &map.data[(y * width + x) * 4..(y * width + x) * 4 + 4];
+            let alpha = m[3];
+            let straight = |c: usize| if c == 3 { alpha } else if alpha > 0.0 { (m[c] / alpha).clamp(0.0, 1.0) } else { 0.0 };
+            let moved = |at: usize, s: f32, c: usize| ((s * (straight(c) - 0.5)).round() + at as f32) as i64;
+            let (sx, sy) = (moved(x, scale[0], channels[0]), moved(y, scale[1], channels[1]));
+            if sx >= 0 && sy >= 0 && (sx as usize) < width && (sy as usize) < height {
+                let from = (sy as usize * width + sx as usize) * 4;
+                row[x * 4..x * 4 + 4].copy_from_slice(&src.data[from..from + 4]);
+            }
+        }
+    });
+    out
 }
 
 fn composite(a: Img, b: &Img, op: CompositeOp) -> Img {
@@ -942,5 +994,135 @@ mod tests {
         apply_graph(&mut p, &g);
         assert_eq!(at(&p, 1, 0), [0, 0, 0, 255]);
         assert_eq!(at(&p, 4, 0)[3], 128);
+    }
+
+    fn flood_map(color: Color) -> FilterNode {
+        node(FilterOp::Flood { color })
+    }
+
+    fn displace(scale_x: f64, scale_y: f64, x: msx_ast::ColorChannel, y: msx_ast::ColorChannel, region: Option<FilterRegion>, map: Color) -> FilterGraph {
+        let mut d = node(FilterOp::DisplacementMap { input: SourceGraphic, map: Node(0), scale_x, scale_y, x, y });
+        d.region = region;
+        FilterGraph { nodes: vec![flood_map(map), d] }
+    }
+
+    fn red_cells(p: &Pixmap) -> Vec<usize> {
+        alphas(p).iter().enumerate().filter(|(_, &a)| a == 255).map(|(i, _)| i).collect()
+    }
+
+    #[test]
+    fn displacement_reads_from_half_the_scale_away_in_the_direction_of_the_channel() {
+        use msx_ast::ColorChannel::{A, R};
+        // A pixel at 5. A full red map moves the reading 2 to the right (scale 4), so the pixel appears at 3.
+        let mut p = opaque_red_at(10, 1, &[(5, 0)]);
+        apply_graph(&mut p, &displace(4.0, 0.0, R, A, None, Color::rgba(255, 0, 0, 255)));
+        assert_eq!(red_cells(&p), [3]);
+        // No red reads from the left, so the pixel appears at 7.
+        let mut q = opaque_red_at(10, 1, &[(5, 0)]);
+        apply_graph(&mut q, &displace(4.0, 0.0, R, A, None, Color::rgba(0, 0, 0, 255)));
+        assert_eq!(red_cells(&q), [7]);
+        // A middle value moves nothing. 128 is a hair above the middle, which rounds to no move.
+        let mut m = opaque_red_at(10, 1, &[(5, 0)]);
+        apply_graph(&mut m, &displace(4.0, 0.0, R, A, None, Color::rgba(128, 0, 0, 255)));
+        assert_eq!(red_cells(&m), [5]);
+        // A negative scale turns the direction around.
+        let mut n = opaque_red_at(10, 1, &[(5, 0)]);
+        apply_graph(&mut n, &displace(-4.0, 0.0, R, A, None, Color::rgba(255, 0, 0, 255)));
+        assert_eq!(red_cells(&n), [7]);
+    }
+
+    #[test]
+    fn displacement_reads_the_map_on_straight_values_and_each_axis_has_its_channel() {
+        use msx_ast::ColorChannel::{A, G, R};
+        // Full red at half alpha is red = 1 on straight values, so the reading is 2 away, not 1.
+        let mut p = opaque_red_at(10, 1, &[(5, 0)]);
+        apply_graph(&mut p, &displace(4.0, 0.0, R, A, None, Color::rgba(255, 0, 0, 128)));
+        assert_eq!(red_cells(&p), [3]);
+        // The alpha channel of a clear map is 0, which reads from the other side.
+        let mut q = opaque_red_at(10, 1, &[(5, 0)]);
+        apply_graph(&mut q, &displace(4.0, 0.0, A, A, None, Color::rgba(0, 0, 0, 0)));
+        assert_eq!(red_cells(&q), [7]);
+        // The y axis follows its own channel: green 1 reads from 2 below.
+        let mut r = opaque_red_at(1, 10, &[(0, 5)]);
+        apply_graph(&mut r, &displace(0.0, 4.0, R, G, None, Color::rgba(0, 255, 0, 255)));
+        assert_eq!(red_cells(&r), [3]);
+    }
+
+    #[test]
+    fn displacement_reads_transparent_from_outside_and_stays_in_its_region() {
+        use msx_ast::ColorChannel::{A, R};
+        // A reading goes 2 to the right. The pixel at 9 shows at 7, and one at 0 would show at -2, off the buffer.
+        let mut p = opaque_red_at(10, 1, &[(9, 0)]);
+        apply_graph(&mut p, &displace(4.0, 0.0, R, A, None, Color::rgba(255, 0, 0, 255)));
+        assert_eq!(red_cells(&p), [7]);
+        let mut q = opaque_red_at(10, 1, &[(0, 0)]);
+        apply_graph(&mut q, &displace(4.0, 0.0, R, A, None, Color::rgba(255, 0, 0, 255)));
+        assert!(red_cells(&q).is_empty());
+        // Nothing is drawn outside the region of the node.
+        let region = Some(FilterRegion { x: 5.0, y: 0.0, width: 5.0, height: 1.0 });
+        let mut r = opaque_red_at(10, 1, &[(5, 0), (8, 0)]);
+        apply_graph(&mut r, &displace(4.0, 0.0, R, A, region, Color::rgba(255, 0, 0, 255)));
+        assert_eq!(red_cells(&r), [6], "the pixel at 8 moves to 6, and the one at 5 would land at 3, outside");
+        // No scale is a copy.
+        let mut s = opaque_red_at(10, 1, &[(2, 0), (7, 0)]);
+        apply_graph(&mut s, &displace(0.0, 0.0, R, A, None, Color::rgba(255, 0, 0, 255)));
+        assert_eq!(red_cells(&s), [2, 7]);
+    }
+
+    fn noise_graph(fractal: bool, seed: i32, region: Option<FilterRegion>, linear: bool) -> FilterGraph {
+        let mut n = node(FilterOp::Turbulence { fractal, base_x: 0.25, base_y: 0.25, octaves: 2, seed, stitch: false, origin: (0.0, 0.0) });
+        n.region = region;
+        n.linear = linear;
+        FilterGraph { nodes: vec![n] }
+    }
+
+    #[test]
+    fn turbulence_ignores_the_layer_and_is_repeatable() {
+        let mut a = pm(16, 16);
+        apply_graph(&mut a, &noise_graph(true, 3, None, false));
+        let mut b = opaque_red_at(16, 16, &[(1, 1), (7, 7)]);
+        apply_graph(&mut b, &noise_graph(true, 3, None, false));
+        assert_eq!(a.data(), b.data(), "the noise does not read the layer");
+        assert!(alphas(&a).iter().any(|&v| v > 0 && v < 255), "{:?}", alphas(&a));
+        let mut c = pm(16, 16);
+        apply_graph(&mut c, &noise_graph(true, 4, None, false));
+        assert_ne!(a.data(), c.data(), "another seed, another noise");
+    }
+
+    #[test]
+    fn turbulence_paints_only_its_region_and_follows_the_scale() {
+        let region = Some(FilterRegion { x: 4.0, y: 2.0, width: 6.0, height: 5.0 });
+        let mut p = pm(16, 16);
+        apply_graph(&mut p, &noise_graph(true, 1, region, false));
+        for y in 0..16 {
+            for x in 0..16 {
+                let inside = (4..10).contains(&x) && (2..7).contains(&y);
+                if !inside {
+                    assert_eq!(at(&p, x, y), [0, 0, 0, 0], "({x}, {y})");
+                }
+            }
+        }
+        assert!((4..10).any(|x| at(&p, x, 3)[3] > 0));
+        // Twice the scale, the same picture twice as large: pixel (2x, 2y) is the pixel (x, y) of the small one.
+        let mut small = pm(8, 8);
+        apply_graph(&mut small, &noise_graph(true, 5, None, false));
+        let mut big = pm(16, 16);
+        apply_graph(&mut big, &noise_graph(true, 5, None, false).scaled(&msx_ast::Matrix2D::scale(2.0, 2.0)));
+        for y in 0..8 {
+            for x in 0..8 {
+                assert_eq!(at(&big, 2 * x, 2 * y), at(&small, x, y), "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn turbulence_of_a_linear_node_is_converted_to_srgb_at_the_end() {
+        let mut s = pm(16, 16);
+        apply_graph(&mut s, &noise_graph(true, 2, None, false));
+        let mut l = pm(16, 16);
+        apply_graph(&mut l, &noise_graph(true, 2, None, true));
+        let sum = |p: &Pixmap| p.data().chunks_exact(4).map(|px| u32::from(px[0]) + u32::from(px[1]) + u32::from(px[2])).sum::<u32>();
+        assert_eq!(alphas(&s), alphas(&l), "the space does not touch the alpha");
+        assert!(sum(&l) > sum(&s), "linear values lifted to sRGB are lighter: {} against {}", sum(&l), sum(&s));
     }
 }

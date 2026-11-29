@@ -302,6 +302,22 @@ fn graph_primitives(graph: &msx_ast::FilterGraph, input: &str, result: &str, pre
                 num(*bias),
                 edge.source_name()
             ),
+            FilterOp::Turbulence { fractal, base_x, base_y, octaves, seed, stitch, .. } => format!(
+                r#"<feTurbulence baseFrequency="{} {}" numOctaves="{octaves}" seed="{seed}" stitchTiles="{}" type="{}"{attrs}/>"#,
+                num(*base_x),
+                num(*base_y),
+                if *stitch { "stitch" } else { "noStitch" },
+                if *fractal { "fractalNoise" } else { "turbulence" }
+            ),
+            // SVG has one scale for both axes, so a different scale on each takes their mean.
+            FilterOp::DisplacementMap { input: i, map, scale_x, scale_y, x, y } => format!(
+                r#"<feDisplacementMap in="{}" in2="{}" scale="{}" xChannelSelector="{}" yChannelSelector="{}"{attrs}/>"#,
+                name_of(*i),
+                name_of(*map),
+                num((scale_x + scale_y) / 2.0),
+                x.source_name().to_uppercase(),
+                y.source_name().to_uppercase()
+            ),
         };
         out.push_str(&prim);
     }
@@ -360,6 +376,23 @@ mod graph_tests {
         assert!(svg.contains(r#"<feConvolveMatrix in="fx3-n1" order="3 1" kernelMatrix="0.25 0.5 0.25" divisor="1" bias="0.125" targetX="1" targetY="0" edgeMode="wrap" preserveAlpha="true""#), "{svg}");
         let erode = emit(FilterGraph { nodes: vec![FilterNode::new(FilterOp::Morphology { input: In::SourceGraphic, dilate: false, rx: 1.0, ry: 1.0 })] }, "SourceGraphic");
         assert!(erode.contains(r#"operator="erode" radius="1 1""#), "{erode}");
+    }
+
+    #[test]
+    fn turbulence_and_displacement_map_are_written_as_their_primitives() {
+        let mut noise = FilterNode::new(FilterOp::Turbulence { fractal: true, base_x: 0.05, base_y: 0.25, octaves: 3, seed: -20, stitch: true, origin: (9.0, 9.0) });
+        noise.region = Some(FilterRegion { x: 1.0, y: 2.0, width: 30.0, height: 40.0 });
+        let g = FilterGraph {
+            nodes: vec![
+                noise,
+                FilterNode::new(FilterOp::DisplacementMap { input: In::SourceGraphic, map: In::Node(0), scale_x: 10.0, scale_y: 20.0, x: msx_ast::ColorChannel::R, y: msx_ast::ColorChannel::A }),
+            ],
+        };
+        let svg = emit(g, "SourceGraphic");
+        assert!(svg.contains(r#"<feTurbulence baseFrequency="0.05 0.25" numOctaves="3" seed="-20" stitchTiles="stitch" type="fractalNoise" x="1" y="2" width="30" height="40""#), "{svg}");
+        assert!(svg.contains(r#"<feDisplacementMap in="SourceGraphic" in2="fx3-n0" scale="15" xChannelSelector="R" yChannelSelector="A" color-interpolation-filters="sRGB" result="out"/>"#), "{svg}");
+        let plain = emit(FilterGraph { nodes: vec![FilterNode::new(FilterOp::Turbulence { fractal: false, base_x: 0.0, base_y: 0.0, octaves: 0, seed: 0, stitch: false, origin: (0.0, 0.0) })] }, "SourceGraphic");
+        assert!(plain.contains(r#"numOctaves="0" seed="0" stitchTiles="noStitch" type="turbulence""#), "{plain}");
     }
 
     #[test]

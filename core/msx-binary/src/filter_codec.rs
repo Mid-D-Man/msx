@@ -15,13 +15,19 @@
 //! [u16 columns] [u16 rows] [f32 x columns * rows kernel] [f32 divisor]
 //! [f32 bias] [u16 target x] [u16 target y] [u8 flags]`, flag bits 0 and 1 the
 //! edge mode, 0 duplicate 1 wrap 2 none, and bit 2 preserve alpha).
+//!
+//! Ops 11 and 12 are `feTurbulence` (`[u8 flags, bit 0 fractal noise and bit 1
+//! stitch] [f32 base x] [f32 base y] [u8 octaves] [u32 seed as two's
+//! complement]`, no input) and `feDisplacementMap` (`[input] [input map] [f32
+//! scale x] [f32 scale y] [u8 channels, bits 0 and 1 the x channel and bits 2
+//! and 3 the y channel, 0 red 1 green 2 blue 3 alpha]`).
 
 use std::io;
 
-use msx_ast::{BlendMode, Color, CompositeOp, ConvolveEdge, FilterGraph, FilterInput, FilterNode, FilterOp, FilterRegion, TransferFn, MAX_FILTER_NODES, MAX_KERNEL_VALUES, MAX_MERGE_INPUTS, MAX_TRANSFER_VALUES};
+use msx_ast::{BlendMode, Color, ColorChannel, CompositeOp, ConvolveEdge, FilterGraph, FilterInput, FilterNode, FilterOp, FilterRegion, TransferFn, MAX_FILTER_NODES, MAX_KERNEL_VALUES, MAX_MERGE_INPUTS, MAX_TRANSFER_VALUES};
 
-use crate::decoder::{read_f32, read_u16, read_u8};
-use crate::encoder::{write_f32, write_u16, write_u8};
+use crate::decoder::{read_f32, read_u16, read_u32, read_u8};
+use crate::encoder::{write_f32, write_u16, write_u32, write_u8};
 
 const OP_FLOOD: u8 = 0;
 const OP_COMPOSITE: u8 = 1;
@@ -34,6 +40,8 @@ const OP_COMPONENT_TRANSFER: u8 = 7;
 const OP_MORPHOLOGY: u8 = 8;
 const OP_TILE: u8 = 9;
 const OP_CONVOLVE_MATRIX: u8 = 10;
+const OP_TURBULENCE: u8 = 11;
+const OP_DISPLACEMENT_MAP: u8 = 12;
 
 const FLAG_LINEAR: u8 = 1;
 const FLAG_REGION: u8 = 2;
@@ -121,6 +129,8 @@ pub fn write_graph(out: &mut Vec<u8>, graph: &FilterGraph) {
             FilterOp::Morphology { .. } => OP_MORPHOLOGY,
             FilterOp::Tile { .. } => OP_TILE,
             FilterOp::ConvolveMatrix { .. } => OP_CONVOLVE_MATRIX,
+            FilterOp::Turbulence { .. } => OP_TURBULENCE,
+            FilterOp::DisplacementMap { .. } => OP_DISPLACEMENT_MAP,
         };
         write_u8(out, op);
         write_u8(out, if node.linear { FLAG_LINEAR } else { 0 } | if node.region.is_some() { FLAG_REGION } else { 0 });
@@ -205,6 +215,20 @@ pub fn write_graph(out: &mut Vec<u8>, graph: &FilterGraph) {
                     ConvolveEdge::None => 2,
                 };
                 write_u8(out, edge | if *preserve_alpha { 4 } else { 0 });
+            }
+            FilterOp::Turbulence { fractal, base_x, base_y, octaves, seed, stitch, .. } => {
+                write_u8(out, u8::from(*fractal) | if *stitch { 2 } else { 0 });
+                write_f32(out, *base_x);
+                write_f32(out, *base_y);
+                write_u8(out, *octaves);
+                write_u32(out, *seed as u32);
+            }
+            FilterOp::DisplacementMap { input, map, scale_x, scale_y, x, y } => {
+                write_input(out, *input);
+                write_input(out, *map);
+                write_f32(out, *scale_x);
+                write_f32(out, *scale_y);
+                write_u8(out, x.index() as u8 | (y.index() as u8) << 2);
             }
         }
     }
@@ -318,6 +342,29 @@ pub fn read_graph(data: &[u8], cursor: &mut usize) -> io::Result<FilterGraph> {
                 }
                 FilterOp::ConvolveMatrix { input, columns, rows, kernel, divisor, bias, target_x, target_y, edge, preserve_alpha: flags & 4 != 0 }
             }
+            OP_TURBULENCE => {
+                let flags = read_u8(data, cursor)?;
+                if flags & !3 != 0 {
+                    return Err(bad(format!("unknown turbulence flags 0x{flags:02x}")));
+                }
+                let base_x = read_f32(data, cursor)?;
+                let base_y = read_f32(data, cursor)?;
+                let octaves = read_u8(data, cursor)?;
+                let seed = read_u32(data, cursor)? as i32;
+                FilterOp::Turbulence { fractal: flags & 1 != 0, base_x, base_y, octaves, seed, stitch: flags & 2 != 0, origin: (0.0, 0.0) }
+            }
+            OP_DISPLACEMENT_MAP => {
+                let input = read_input(data, cursor)?;
+                let map = read_input(data, cursor)?;
+                let scale_x = read_f32(data, cursor)?;
+                let scale_y = read_f32(data, cursor)?;
+                let channels = read_u8(data, cursor)?;
+                if channels & !15 != 0 {
+                    return Err(bad(format!("unknown displacement channels 0x{channels:02x}")));
+                }
+                let channel = |bits: u8| [ColorChannel::R, ColorChannel::G, ColorChannel::B, ColorChannel::A][usize::from(bits & 3)];
+                FilterOp::DisplacementMap { input, map, scale_x, scale_y, x: channel(channels), y: channel(channels >> 2) }
+            }
             other => return Err(bad(format!("unknown filter op {other}"))),
         };
         nodes.push(FilterNode { op, region, linear: flags & FLAG_LINEAR != 0 });
@@ -390,6 +437,10 @@ mod tests {
                     edge: ConvolveEdge::None,
                     preserve_alpha: false,
                 }),
+                FilterNode::new(FilterOp::Turbulence { fractal: true, base_x: 0.0625, base_y: 0.25, octaves: 4, seed: -20, stitch: true, origin: (0.0, 0.0) }),
+                FilterNode::new(FilterOp::Turbulence { fractal: false, base_x: 0.0, base_y: 0.0, octaves: 0, seed: 2_000_000_000, stitch: false, origin: (0.0, 0.0) }),
+                FilterNode::new(FilterOp::DisplacementMap { input: FilterInput::Node(13), map: FilterInput::Node(14), scale_x: 30.0, scale_y: -12.5, x: ColorChannel::R, y: ColorChannel::A }),
+                FilterNode::new(FilterOp::DisplacementMap { input: FilterInput::SourceGraphic, map: FilterInput::SourceAlpha, scale_x: 0.0, scale_y: 4.0, x: ColorChannel::B, y: ColorChannel::G }),
             ],
         }
     }
@@ -452,6 +503,24 @@ mod tests {
         assert!(read_graph(&conv(33, 33, 0), &mut 0).is_err(), "over the limit");
         assert!(read_graph(&conv(1, 1, 3), &mut 0).is_err(), "edge mode 3");
         assert!(read_graph(&conv(1, 1, 8), &mut 0).is_err(), "an unknown flag");
+        // Turbulence flags and displacement channels with bits that mean nothing.
+        let mut noise = vec![1, 0, OP_TURBULENCE, 0, 0];
+        for v in [0.1, 0.1] {
+            write_f32(&mut noise, v);
+        }
+        noise.extend_from_slice(&[3, 0, 0, 0, 0]);
+        assert!(read_graph(&noise, &mut 0).is_ok());
+        noise[4] = 4;
+        assert!(read_graph(&noise, &mut 0).is_err(), "turbulence flag bit 2");
+        let displace = |channels: u8| {
+            let mut b = vec![1, 0, OP_DISPLACEMENT_MAP, 0, 0, 0];
+            write_f32(&mut b, 1.0);
+            write_f32(&mut b, 1.0);
+            b.push(channels);
+            b
+        };
+        assert!(read_graph(&displace(0b1110), &mut 0).is_ok());
+        assert!(read_graph(&displace(0b1_0000), &mut 0).is_err(), "channel bits above the second pair");
         // A morphology operator that is neither erode nor dilate.
         assert!(read_graph(&[1, 0, OP_MORPHOLOGY, 0, 0, 7], &mut 0).is_err());
         // Unknown op, flags, input kind and transfer tag.
@@ -475,5 +544,18 @@ mod tests {
         for cut in [1, 5, full.len() / 2, full.len() - 1] {
             assert!(read_graph(&full[..cut], &mut 0).is_err(), "cut at {cut}");
         }
+    }
+
+    #[test]
+    fn noise_and_displacement_keep_their_numbers_and_the_origin_is_not_stored() {
+        let mut g = FilterGraph {
+            nodes: vec![FilterNode::new(FilterOp::Turbulence { fractal: false, base_x: 0.5, base_y: 0.125, octaves: 255, seed: i32::MIN, stitch: false, origin: (33.0, 44.0) })],
+        };
+        let mut buf = Vec::new();
+        write_graph(&mut buf, &g);
+        assert_eq!(buf.len(), 2 + 2 + 1 + 4 + 4 + 1 + 4, "count, op, flags, flags byte, two f32, octaves, seed");
+        let back = read_graph(&buf, &mut 0).unwrap();
+        g.nodes[0].op = FilterOp::Turbulence { fractal: false, base_x: 0.5, base_y: 0.125, octaves: 255, seed: i32::MIN, stitch: false, origin: (0.0, 0.0) };
+        assert_eq!(back, g);
     }
 }

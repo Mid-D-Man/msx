@@ -174,6 +174,24 @@ fn graph_text(g: &msx_ast::FilterGraph) -> String {
                         f.push("preserve_alpha = true".to_string());
                     }
                 }
+                FilterOp::Turbulence { fractal, base_x, base_y, octaves, seed, stitch, .. } => {
+                    f.push(format!("noise = {}", quote(if *fractal { "fractal" } else { "turbulence" })));
+                    f.push(format!("base_x = {}", float(*base_x)));
+                    f.push(format!("base_y = {}", float(*base_y)));
+                    f.push(format!("octaves = {octaves}"));
+                    f.push(format!("seed = {seed}"));
+                    if *stitch {
+                        f.push("stitch = true".to_string());
+                    }
+                }
+                FilterOp::DisplacementMap { input: i, map, scale_x, scale_y, x, y } => {
+                    f.push(format!("input = {}", input(*i)));
+                    f.push(format!("input2 = {}", input(*map)));
+                    f.push(format!("scale = {}", float(*scale_x)));
+                    f.push(format!("scale_y = {}", float(*scale_y)));
+                    f.push(format!("x_channel = {}", quote(x.source_name())));
+                    f.push(format!("y_channel = {}", quote(y.source_name())));
+                }
                 FilterOp::ComponentTransfer { input: i, funcs } => {
                     f.push(format!("input = {}", input(*i)));
                     for (func, channel) in funcs.iter().zip(["r", "g", "b", "a"]) {
@@ -1002,7 +1020,7 @@ mod tests {
     }
 
     fn sample_graph() -> msx_ast::FilterGraph {
-        use msx_ast::{BlendMode, CompositeOp, ConvolveEdge, FilterGraph, FilterInput as In, FilterNode, FilterOp, FilterRegion, TransferFn};
+        use msx_ast::{BlendMode, ColorChannel, CompositeOp, ConvolveEdge, FilterGraph, FilterInput as In, FilterNode, FilterOp, FilterRegion, TransferFn};
         let mut flood = FilterNode::new(FilterOp::Flood { color: Color::rgba(10, 20, 30, 128) });
         flood.region = Some(FilterRegion { x: 1.5, y: 2.0, width: 30.0, height: 40.0 });
         let mut arithmetic = FilterNode::new(FilterOp::Composite { a: In::Node(0), b: In::SourceAlpha, op: CompositeOp::Arithmetic { k1: 0.0, k2: 1.0, k3: 0.5, k4: -0.25 } });
@@ -1052,6 +1070,9 @@ mod tests {
                     edge: ConvolveEdge::None,
                     preserve_alpha: false,
                 }),
+                FilterNode::new(FilterOp::Turbulence { fractal: true, base_x: 0.05, base_y: 0.01, octaves: 4, seed: -20, stitch: true, origin: (0.0, 0.0) }),
+                FilterNode::new(FilterOp::Turbulence { fractal: false, base_x: 0.0, base_y: 0.0, octaves: 0, seed: 7, stitch: false, origin: (0.0, 0.0) }),
+                FilterNode::new(FilterOp::DisplacementMap { input: In::SourceGraphic, map: In::Node(15), scale_x: 30.0, scale_y: -12.5, x: ColorChannel::R, y: ColorChannel::A }),
             ],
         }
     }
@@ -1085,6 +1106,13 @@ mod tests {
         assert!(matches!(m.nodes[0].op, msx_ast::FilterOp::Morphology { dilate: false, rx, ry, .. } if rx == 2.0 && ry == 0.0));
         assert!(matches!(m.nodes[1].op, msx_ast::FilterOp::Tile { input: msx_ast::FilterInput::Node(0) }));
         assert!(matches!(&m.nodes[2].op, msx_ast::FilterOp::ConvolveMatrix { columns: 3, rows: 3, target_x: 1, target_y: 1, edge: msx_ast::ConvolveEdge::Duplicate, preserve_alpha: false, divisor, .. } if *divisor == 1.0));
+        // Noise and displacement read their defaults: no frequency, one octave, seed 0, alpha channels.
+        let n = graph_of(r#"{ op = "turbulence" }, { op = "displacement_map", scale = 8.0 }"#).unwrap();
+        assert!(matches!(n.nodes[0].op, msx_ast::FilterOp::Turbulence { fractal: false, octaves: 1, seed: 0, stitch: false, base_x, base_y, .. } if base_x == 0.0 && base_y == 0.0));
+        assert!(matches!(n.nodes[1].op, msx_ast::FilterOp::DisplacementMap { input: msx_ast::FilterInput::Node(0), map: msx_ast::FilterInput::SourceGraphic, x: msx_ast::ColorChannel::A, y: msx_ast::ColorChannel::A, scale_x, scale_y, .. } if scale_x == 8.0 && scale_y == 8.0));
+        let n = graph_of(r#"{ op = "turbulence", noise = "fractal", base_x = 0.5, octaves = 3, seed = -4, stitch = true }, { op = "displacement_map", scale = 2.0, scale_y = 5.0, x_channel = "G", y_channel = "b" }"#).unwrap();
+        assert!(matches!(n.nodes[0].op, msx_ast::FilterOp::Turbulence { fractal: true, octaves: 3, seed: -4, stitch: true, .. }));
+        assert!(matches!(n.nodes[1].op, msx_ast::FilterOp::DisplacementMap { x: msx_ast::ColorChannel::G, y: msx_ast::ColorChannel::B, scale_x, scale_y, .. } if scale_x == 2.0 && scale_y == 5.0));
         let g = graph_of(r#"{ op = "blur", rx = 2.0, ry = 2.0 }, { op = "offset", dx = 1.0, dy = 0.0 }"#).unwrap();
         assert!(matches!(g.nodes[0].op, msx_ast::FilterOp::Blur { input: msx_ast::FilterInput::SourceGraphic, .. }));
         assert!(matches!(g.nodes[1].op, msx_ast::FilterOp::Offset { input: msx_ast::FilterInput::Node(0), .. }));
@@ -1098,6 +1126,12 @@ mod tests {
             (r#"{ op = "flood", region = [1.0, 2.0] }"#, "expected [x, y, width, height]"),
             (r#"{ op = "flood", region = [0.0, 0.0, 0.0, 5.0] }"#, "region"),
             (r#"{ op = "morphology", operator = "open" }"#, "not erode or dilate"),
+            (r#"{ op = "turbulence", noise = "perlin" }"#, "not turbulence or fractal"),
+            (r#"{ op = "turbulence", base_x = -0.5 }"#, "not finite"),
+            (r#"{ op = "turbulence", octaves = 256 }"#, "whole number"),
+            (r#"{ op = "turbulence", octaves = 1.5 }"#, "whole number"),
+            (r#"{ op = "turbulence", seed = 3000000000 }"#, "whole number"),
+            (r#"{ op = "displacement_map", x_channel = "z" }"#, "not r, g, b or a"),
             (r#"{ op = "morphology", rx = -1.0 }"#, "morphology"),
             (r#"{ op = "convolve_matrix" }"#, "needs `kernel`"),
             (r#"{ op = "convolve_matrix", kernel = [1, 2, 3] }"#, "convolve_matrix"),

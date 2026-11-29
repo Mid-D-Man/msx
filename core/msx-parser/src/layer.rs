@@ -1,6 +1,6 @@
 // core/msx-parser/src/layer.rs
 use dixscript::Runtime::{DixData, dix_path};
-use msx_ast::{BlendMode, Color, CompositeOp, Effect, FilterGraph, FilterInput, Layer, TransferFn};
+use msx_ast::{BlendMode, Color, ColorChannel, CompositeOp, Effect, FilterGraph, FilterInput, Layer, TransferFn};
 
 use crate::dix_helpers::{array_len, color_from, enum_discriminant, opt, raw, type_tag};
 use crate::element::parse_elements;
@@ -245,6 +245,46 @@ fn parse_graph(data: &DixData, prefix: &str) -> Result<FilterGraph, String> {
                     target_y: count("target_y", rows / 2)?,
                     edge,
                     preserve_alpha: opt::<bool>(data, &p, "preserve_alpha")?.unwrap_or(false),
+                }
+            }
+            "turbulence" => {
+                let fractal = match opt::<String>(data, &p, "noise")?.as_deref() {
+                    None | Some("turbulence") => false,
+                    Some("fractal") => true,
+                    Some(other) => return Err(format!("{p}.noise: '{other}' is not turbulence or fractal")),
+                };
+                let whole = |name: &str, default: f64, min: f64, max: f64| -> Result<f64, String> {
+                    let v = opt::<f64>(data, &p, name)?.unwrap_or(default);
+                    if v.fract() != 0.0 || !(min..=max).contains(&v) {
+                        return Err(format!("{p}.{name}: {v} is not a whole number from {min} to {max}"));
+                    }
+                    Ok(v)
+                };
+                FilterOp::Turbulence {
+                    fractal,
+                    base_x: opt::<f64>(data, &p, "base_x")?.unwrap_or(0.0),
+                    base_y: opt::<f64>(data, &p, "base_y")?.unwrap_or(0.0),
+                    octaves: whole("octaves", 1.0, 0.0, 255.0)? as u8,
+                    seed: whole("seed", 0.0, f64::from(i32::MIN), f64::from(i32::MAX))? as i32,
+                    stitch: opt::<bool>(data, &p, "stitch")?.unwrap_or(false),
+                    origin: (0.0, 0.0),
+                }
+            }
+            "displacement_map" => {
+                let channel = |name: &str| -> Result<ColorChannel, String> {
+                    match opt::<String>(data, &p, name)? {
+                        None => Ok(ColorChannel::A),
+                        Some(c) => ColorChannel::from_source_name(&c).ok_or_else(|| format!("{p}.{name}: '{c}' is not r, g, b or a")),
+                    }
+                };
+                let scale = opt::<f64>(data, &p, "scale")?.unwrap_or(0.0);
+                FilterOp::DisplacementMap {
+                    input: input(data, "input", previous)?,
+                    map: input(data, "input2", FilterInput::SourceGraphic)?,
+                    scale_x: scale,
+                    scale_y: opt::<f64>(data, &p, "scale_y")?.unwrap_or(scale),
+                    x: channel("x_channel")?,
+                    y: channel("y_channel")?,
                 }
             }
             other => return Err(format!("{p}.op: unknown filter op '{other}'")),

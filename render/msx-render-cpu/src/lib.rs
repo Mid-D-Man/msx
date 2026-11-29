@@ -15,6 +15,7 @@
 mod composite;
 mod effects;
 mod filter_graph;
+mod filter_noise;
 mod geom;
 mod gradient;
 mod image;

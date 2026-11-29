@@ -243,7 +243,7 @@ fn foreign_namespaces_and_metadata_are_ignored() {
 fn unsupported_features_are_reported() {
     let i = imp(&doc(
         r##"<rect width="1" height="1" clip-path="url(#c)"/>
-            <filter id="f"><feTurbulence/></filter><rect width="1" height="1" filter="url(#f)"/>
+            <filter id="f"><feImage/></filter><rect width="1" height="1" filter="url(#f)"/>
             <rect width="1" height="1" mask="url(#m)"/>
             <foreignObject width="5" height="5"/>
             <pattern id="p"/><rect width="1" height="1" fill="url(#p)"/>"##,
@@ -3524,7 +3524,7 @@ fn filters_inherit_attributes_and_primitives_through_href() {
 fn primitives_without_a_layer_effect_are_reported_and_the_element_drawn_plain() {
     for body in [
         r#"<feImage/>"#,
-        r#"<feTurbulence baseFrequency="0.1"/>"#,
+        r#"<feSpecularLighting><fePointLight/></feSpecularLighting>"#,
         r#"<feGaussianBlur stdDeviation="3"/><feDiffuseLighting><feDistantLight/></feDiffuseLighting>"#,
     ] {
         let i = filtered(&format!(r#"<filter id="f">{body}</filter>"#), SQUARE);
@@ -4871,4 +4871,90 @@ fn a_step_written_as_a_dur_of_one_millisecond_is_taken() {
     // The circle moves from 20 to 4 and stays there.
     assert!(near(shape_point(&i, 0.0, 4.0, 4.0), (20.0, 4.0)), "{:?}", shape_point(&i, 0.0, 4.0, 4.0));
     assert!(near(shape_point(&i, i.scene.duration, 4.0, 4.0), (4.0, 4.0)), "{:?}", shape_point(&i, i.scene.duration, 4.0, 4.0));
+}
+
+fn turbulence_of(attrs: &str) -> (bool, f64, f64, u8, i32, bool) {
+    let nodes = nodes_of(&format!("<feTurbulence {attrs}/>"));
+    assert_eq!(nodes[0].region, Some(square_region()), "{attrs}: the noise tiles over the filter region");
+    let msx_ast::FilterOp::Turbulence { fractal, base_x, base_y, octaves, seed, stitch, origin } = nodes[0].op else { panic!("{:?}", nodes[0].op) };
+    assert_eq!(origin, (0.0, 0.0), "{attrs}: the origin is set by the renderer");
+    (fractal, base_x, base_y, octaves, seed, stitch)
+}
+
+#[test]
+fn a_turbulence_reads_its_attributes_like_resvg() {
+    assert_eq!(turbulence_of(""), (false, 0.0, 0.0, 1, 0, false), "every default");
+    assert_eq!(turbulence_of(r#"baseFrequency="0.05" type="fractalNoise""#), (true, 0.05, 0.05, 1, 0, false), "one number is both axes");
+    assert_eq!(turbulence_of(r#"baseFrequency="0.05 0.01" numOctaves="5" seed="20" stitchTiles="stitch""#), (false, 0.05, 0.01, 5, 20, true));
+    assert_eq!(turbulence_of(r#"baseFrequency="0.05 0""#), (false, 0.05, 0.0, 1, 0, false), "a zero frequency on one axis stays");
+    // A negative frequency makes the attribute invalid, so both are 0. So does a malformed list.
+    assert_eq!(turbulence_of(r#"baseFrequency="-0.05""#).1, 0.0);
+    assert_eq!(turbulence_of(r#"baseFrequency="0.05 -0.01""#).1, 0.0);
+    assert_eq!(turbulence_of(r#"baseFrequency="0.05 0.01 0.02""#).1, 0.0);
+    assert_eq!(turbulence_of(r#"baseFrequency="x""#).1, 0.0);
+    // The octaves are rounded, a negative count is 1, and the count is held to a byte.
+    for (raw, want) in [("0", 0), ("2.6", 3), ("2.4", 2), ("-1", 1), ("-0.4", 0), ("1000", 255), ("many", 1)] {
+        assert_eq!(turbulence_of(&format!(r#"numOctaves="{raw}""#)).3, want, "numOctaves={raw}");
+    }
+    // The seed is cut toward zero.
+    for (raw, want) in [("1.5", 1), ("-20", -20), ("-1.9", -1), ("99999999999", i32::MAX), ("x", 0)] {
+        assert_eq!(turbulence_of(&format!(r#"seed="{raw}""#)).4, want, "seed={raw}");
+    }
+    // Only fractalNoise and stitch are the other values.
+    assert!(!turbulence_of(r#"type="invalid""#).0 && !turbulence_of(r#"stitchTiles="noStitch""#).5);
+}
+
+#[test]
+fn a_turbulence_keeps_its_own_region_and_is_clipped_to_the_filter_region() {
+    let nodes = nodes_of(r#"<feTurbulence baseFrequency="0.1" x="20" y="20" width="30" height="30"/>"#);
+    assert_eq!(nodes[0].region, Some(msx_ast::FilterRegion { x: 20.0, y: 20.0, width: 30.0, height: 30.0 }));
+}
+
+#[test]
+fn a_displacement_map_reads_two_inputs_a_scale_and_two_channels() {
+    use msx_ast::{ColorChannel as C, FilterInput as In, FilterOp};
+    let nodes = nodes_of(r#"<feFlood result="m"/><feDisplacementMap in="SourceGraphic" in2="m" scale="12" xChannelSelector="R" yChannelSelector="G"/>"#);
+    assert!(
+        matches!(nodes[1].op, FilterOp::DisplacementMap { input: In::SourceGraphic, map: In::Node(0), scale_x, scale_y, x: C::R, y: C::G } if scale_x == 12.0 && scale_y == 12.0),
+        "{:?}",
+        nodes[1].op
+    );
+    // No scale is 0, no or an unknown selector is A, and a missing input is the node before.
+    let nodes = nodes_of(r#"<feFlood result="m"/><feDisplacementMap in2="m" xChannelSelector="X" yChannelSelector="b"/>"#);
+    assert!(matches!(nodes[1].op, FilterOp::DisplacementMap { input: In::Node(0), map: In::Node(0), scale_x, x: C::A, y: C::A, .. } if scale_x == 0.0), "{:?}", nodes[1].op);
+    let nodes = nodes_of(r#"<feFlood result="m"/><feDisplacementMap in2="m" scale="-8" xChannelSelector="B" yChannelSelector="R"/>"#);
+    assert!(matches!(nodes[1].op, FilterOp::DisplacementMap { scale_x, x: C::B, y: C::R, .. } if scale_x == -8.0), "{:?}", nodes[1].op);
+}
+
+#[test]
+fn a_displacement_scale_in_box_units_uses_the_mean_of_the_box_sides() {
+    let i = filtered(
+        r#"<filter id="f" primitiveUnits="objectBoundingBox"><feFlood result="m"/><feDisplacementMap in2="m" scale="0.1"/></filter>"#,
+        r##"<rect x="20" y="20" width="60" height="30" fill="#010203" filter="url(#f)"/>"##,
+    );
+    assert!(i.warnings.is_empty(), "{:?}", i.warnings);
+    let nodes = graph_of(&i).nodes;
+    assert!(matches!(nodes[1].op, msx_ast::FilterOp::DisplacementMap { scale_x, scale_y, .. } if (scale_x - 4.5).abs() < 1e-9 && (scale_y - 4.5).abs() < 1e-9), "{:?}", nodes[1].op);
+}
+
+#[test]
+fn noise_and_displacement_survive_import_write_and_parse() {
+    let i = filtered(
+        r#"<filter id="f"><feTurbulence baseFrequency="0.02 0.04" numOctaves="2" seed="-3" type="fractalNoise" stitchTiles="stitch" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="8" xChannelSelector="R" yChannelSelector="G"/></filter>"#,
+        SQUARE,
+    );
+    assert!(i.warnings.is_empty(), "{:?}", i.warnings);
+    let src = msx_parser::scene_to_msx(&i.scene).expect("written");
+    let back = msx_parser::parse_scene(&src).expect("parsed");
+    let inner = |e: &Element| match e {
+        Element::Layer(outer) => match &outer.children[0] {
+            Element::Layer(l) => l.clone(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    };
+    let msx_ast::Effect::Graph(before) = &filter_layer(&i).effects[0] else { panic!() };
+    let msx_ast::Effect::Graph(after) = &inner(&back.elements[0]).effects[0] else { panic!("{src}") };
+    assert_eq!(before.nodes.len(), 2);
+    assert_eq!(before, after);
 }
