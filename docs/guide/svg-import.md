@@ -169,13 +169,14 @@ A layer carries effects, and a filter that is a chain of single input primitives
 | `feConvolveMatrix` | A `convolve_matrix` node, inside the filter region. `order` is one whole number or two above zero, 3 by default, and `kernelMatrix` must hold `order` squared values, or the primitive is skipped as in resvg. The default `divisor` is the sum of the kernel, or 1 when that is zero, and a divisor of zero or a target outside the kernel fall back to the defaults. `edgeMode` is `duplicate` (default), `wrap` or `none`, and `preserveAlpha` is `true` or not. `kernelUnitLength` is not read |
 | `feTurbulence` | A `turbulence` node, inside the filter region unless it has one of its own, which is also the tile of stitched noise. `baseFrequency` is one number or two, and 0 0 when it is missing, malformed or negative in either place, as in resvg. `numOctaves` is rounded, a negative count is 1 and the count stops at 255. `seed` is cut toward zero. `type` is `fractalNoise` or else `turbulence`, and `stitchTiles` is `stitch` or not. The frequency does not follow `primitiveUnits` |
 | `feDisplacementMap` | A `displacement_map` node of its `in` and `in2`. `scale` is 0 by default, and in `objectBoundingBox` units it is multiplied by the mean of the box sides. `xChannelSelector` and `yChannelSelector` take `R`, `G` or `B`, and anything else is `A` |
+| `feDiffuseLighting`, `feSpecularLighting` | A `lighting` node, inside the filter region unless it has one of its own, because the edge of the region is the edge of the surface. The first `feDistantLight`, `fePointLight` or `feSpotLight` child is the light, and a primitive without one is transparent black, as in resvg. `surfaceScale`, `diffuseConstant`, `specularConstant` and `specularExponent` are 1 when they are missing or malformed, the attributes of the light are 0 (the spot exponent is 1), and `limitingConeAngle` is the optional cone. `lighting-color` is a presentation property that is white by default, takes `currentColor`, and loses its alpha. `kernelUnitLength` is not read, and the positions of the light are in user units whatever `primitiveUnits` says |
 | `feBlend` | A `blend` node. `mode` takes the blend modes of a layer, and an unknown one (`plus-lighter` included) is `normal` |
 | `feComponentTransfer` | A `component_transfer` node. `feFuncR`, `G`, `B` and `A` take `identity`, `table`, `discrete`, `linear` and `gamma`. The last function of a channel wins, and a table without values, with a token that is not a number, or an unknown `type` leaves the channel as it is |
 | `in`, `in2`, `result` | Names are read in order. A name no earlier primitive gave, or no `in`, reads the previous result, or the source graphic for the first. `SourceAlpha` is the layer alpha. `BackgroundImage`, `BackgroundAlpha`, `FillPaint` and `StrokePaint` read the source graphic, as resvg does. A result name used twice points at the latest |
 | `x`, `y`, `width`, `height` on a primitive | The region of the node, cut to the filter region, and a node whose region lies outside it is transparent. A value that is not given is the filter region's. In `objectBoundingBox` units `x` and `y` are fractions of the box from its corner and `width` and `height` fractions of its size. No attribute, no region. A region without area leaves the filter unsupported |
 | `feDropShadow` in a graph | Five nodes and a merge: the alpha of the input, blurred, moved, colored with a flood and put under the input |
 | A filter on an empty group | Drawn when the region does not need a box (`userSpaceOnUse`), for example an `feFlood`. With box units there is nothing to measure and the element is not drawn |
-| `filterUnits`, `x`, `y`, `width`, `height` | The region, as a clip on the layer. Both units work, the default is minus 10 percent and 120 percent |
+| `filterUnits`, `x`, `y`, `width`, `height` | The region, as a clip on the layer. Both units work, the default is minus 10 percent and 120 percent. When the filter gives any of the four, the content is cut to the region too, in a layer of its own inside the filter layer, so that an effect at the edge sees nothing beyond it, as in resvg. A region left at its default holds the content nearly always, and the cut is left out |
 | `primitiveUnits="objectBoundingBox"` | `stdDeviation`, `dx` and `dy` scale with the bounding box |
 | `xlink:href` on a filter | Attributes and primitives are inherited. A reference to something else is ignored |
 | `blur(5px)`, `drop-shadow(2px 3px 4px red)` | One layer each, without a region. `em` follows the font size of the element |
@@ -186,7 +187,7 @@ The element transform sits on the layer outside the filter layer, so distances a
 
 An element is not drawn when its only filter does not exist, is not a `filter`, has no primitives, has a region without area, or uses `objectBoundingBox` units on something without area (a vertical line). This follows resvg.
 
-What the graph cannot express is reported and the element is drawn without that filter: `feImage` and the lighting primitives. The region of a primitive under a transform that rotates or skews is the box that holds the transformed rectangle, and resvg draws that case differently, which shows most in `feTile`.
+What the graph cannot express is reported and the element is drawn without that filter: `feImage`. The region of a primitive under a transform that rotates or skews is the box that holds the transformed rectangle, and resvg draws that case differently, which shows most in `feTile`.
 
 ## Encodings
 
@@ -196,7 +197,7 @@ What the graph cannot express is reported and the element is drawn without that 
 
 | SVG feature | Result |
 |---|---|
-| `filter` with `feImage`, `feTurbulence`, `feDisplacementMap` or a lighting primitive | Drawn without that filter |
+| `filter` with `feImage` | Drawn without that filter |
 | `filter` that points at a missing element, at something that is not a `filter`, or at a filter with no primitives or a region without area | The element is not drawn. A missing element or a non-`filter` inside a list that has other working filters is skipped instead |
 | `mask` that is not `url(#id)`, a mask in a reference cycle, or `color-interpolation: linearRGB` on a mask | Drawn without it, or read as sRGB |
 | `clip-path` that is not `url(#id)`, such as `circle()` | Drawn without it |

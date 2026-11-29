@@ -1,6 +1,6 @@
 // core/msx-parser/src/layer.rs
 use dixscript::Runtime::{DixData, dix_path};
-use msx_ast::{BlendMode, Color, ColorChannel, CompositeOp, Effect, FilterGraph, FilterInput, Layer, TransferFn};
+use msx_ast::{BlendMode, Color, ColorChannel, CompositeOp, LightSource, Reflection, Effect, FilterGraph, FilterInput, Layer, TransferFn};
 
 use crate::dix_helpers::{array_len, color_from, enum_discriminant, opt, raw, type_tag};
 use crate::element::parse_elements;
@@ -285,6 +285,40 @@ fn parse_graph(data: &DixData, prefix: &str) -> Result<FilterGraph, String> {
                     scale_y: opt::<f64>(data, &p, "scale_y")?.unwrap_or(scale),
                     x: channel("x_channel")?,
                     y: channel("y_channel")?,
+                }
+            }
+            "lighting" => {
+                let num = |name: &str, default: f64| -> Result<f64, String> { Ok(opt::<f64>(data, &p, name)?.unwrap_or(default)) };
+                let constant = num("constant", 1.0)?;
+                let reflection = match opt::<String>(data, &p, "reflection")?.as_deref() {
+                    None | Some("diffuse") => Reflection::Diffuse { constant },
+                    Some("specular") => Reflection::Specular { constant, exponent: num("exponent", 1.0)? },
+                    Some(other) => return Err(format!("{p}.reflection: '{other}' is not diffuse or specular")),
+                };
+                let light = match opt::<String>(data, &p, "light")?.as_deref() {
+                    Some("distant") => LightSource::Distant { azimuth: num("azimuth", 0.0)?, elevation: num("elevation", 0.0)? },
+                    Some("point") => LightSource::Point { x: num("x", 0.0)?, y: num("y", 0.0)?, z: num("z", 0.0)? },
+                    Some("spot") => LightSource::Spot {
+                        x: num("x", 0.0)?,
+                        y: num("y", 0.0)?,
+                        z: num("z", 0.0)?,
+                        at_x: num("at_x", 0.0)?,
+                        at_y: num("at_y", 0.0)?,
+                        at_z: num("at_z", 0.0)?,
+                        focus: num("focus", 1.0)?,
+                        cone: opt::<f64>(data, &p, "cone")?,
+                    },
+                    Some(other) => return Err(format!("{p}.light: '{other}' is not distant, point or spot")),
+                    None => return Err(format!("{p}: a lighting node needs `light`, distant, point or spot")),
+                };
+                FilterOp::Lighting {
+                    input: input(data, "input", previous)?,
+                    reflection,
+                    surface_scale: num("surface_scale", 1.0)?,
+                    light,
+                    color: color_from(raw(data, &p, "color")).unwrap_or(Color::WHITE),
+                    scale: (1.0, 1.0),
+                    origin: (0.0, 0.0),
                 }
             }
             other => return Err(format!("{p}.op: unknown filter op '{other}'")),

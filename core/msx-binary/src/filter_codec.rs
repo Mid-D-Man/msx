@@ -21,10 +21,18 @@
 //! complement]`, no input) and `feDisplacementMap` (`[input] [input map] [f32
 //! scale x] [f32 scale y] [u8 channels, bits 0 and 1 the x channel and bits 2
 //! and 3 the y channel, 0 red 1 green 2 blue 3 alpha]`).
+//!
+//! Op 13 is the lighting of `feDiffuseLighting` and `feSpecularLighting`:
+//! `[input] [u8 flags, bit 0 specular, bits 1 and 2 the light 0 distant 1 point
+//! 2 spot, bit 3 a spot has a cone] [u8 r] [u8 g] [u8 b] [f32 surface scale]
+//! [f32 constant] [f32 exponent, specular only]` and the light: distant `[f32
+//! azimuth] [f32 elevation]`, point `[f32 x] [f32 y] [f32 z]`, spot `[f32 x] [f32
+//! y] [f32 z] [f32 at x] [f32 at y] [f32 at z] [f32 focus] [f32 cone, with the
+//! cone bit]`. The pixel scale and origin are not stored.
 
 use std::io;
 
-use msx_ast::{BlendMode, Color, ColorChannel, CompositeOp, ConvolveEdge, FilterGraph, FilterInput, FilterNode, FilterOp, FilterRegion, TransferFn, MAX_FILTER_NODES, MAX_KERNEL_VALUES, MAX_MERGE_INPUTS, MAX_TRANSFER_VALUES};
+use msx_ast::{BlendMode, Color, ColorChannel, CompositeOp, LightSource, Reflection, ConvolveEdge, FilterGraph, FilterInput, FilterNode, FilterOp, FilterRegion, TransferFn, MAX_FILTER_NODES, MAX_KERNEL_VALUES, MAX_MERGE_INPUTS, MAX_TRANSFER_VALUES};
 
 use crate::decoder::{read_f32, read_u16, read_u32, read_u8};
 use crate::encoder::{write_f32, write_u16, write_u32, write_u8};
@@ -42,6 +50,7 @@ const OP_TILE: u8 = 9;
 const OP_CONVOLVE_MATRIX: u8 = 10;
 const OP_TURBULENCE: u8 = 11;
 const OP_DISPLACEMENT_MAP: u8 = 12;
+const OP_LIGHTING: u8 = 13;
 
 const FLAG_LINEAR: u8 = 1;
 const FLAG_REGION: u8 = 2;
@@ -131,6 +140,7 @@ pub fn write_graph(out: &mut Vec<u8>, graph: &FilterGraph) {
             FilterOp::ConvolveMatrix { .. } => OP_CONVOLVE_MATRIX,
             FilterOp::Turbulence { .. } => OP_TURBULENCE,
             FilterOp::DisplacementMap { .. } => OP_DISPLACEMENT_MAP,
+            FilterOp::Lighting { .. } => OP_LIGHTING,
         };
         write_u8(out, op);
         write_u8(out, if node.linear { FLAG_LINEAR } else { 0 } | if node.region.is_some() { FLAG_REGION } else { 0 });
@@ -229,6 +239,37 @@ pub fn write_graph(out: &mut Vec<u8>, graph: &FilterGraph) {
                 write_f32(out, *scale_x);
                 write_f32(out, *scale_y);
                 write_u8(out, x.index() as u8 | (y.index() as u8) << 2);
+            }
+            FilterOp::Lighting { input, reflection, surface_scale, light, color, .. } => {
+                write_input(out, *input);
+                let (kind, cone) = match light {
+                    LightSource::Distant { .. } => (0u8, false),
+                    LightSource::Point { .. } => (1, false),
+                    LightSource::Spot { cone, .. } => (2, cone.is_some()),
+                };
+                let specular = matches!(reflection, Reflection::Specular { .. });
+                write_u8(out, u8::from(specular) | kind << 1 | u8::from(cone) << 3);
+                out.extend_from_slice(&[color.r, color.g, color.b]);
+                write_f32(out, *surface_scale);
+                match reflection {
+                    Reflection::Diffuse { constant } => write_f32(out, *constant),
+                    Reflection::Specular { constant, exponent } => {
+                        write_f32(out, *constant);
+                        write_f32(out, *exponent);
+                    }
+                }
+                let numbers: Vec<f64> = match light {
+                    LightSource::Distant { azimuth, elevation } => vec![*azimuth, *elevation],
+                    LightSource::Point { x, y, z } => vec![*x, *y, *z],
+                    LightSource::Spot { x, y, z, at_x, at_y, at_z, focus, cone } => {
+                        let mut v = vec![*x, *y, *z, *at_x, *at_y, *at_z, *focus];
+                        v.extend(*cone);
+                        v
+                    }
+                };
+                for n in numbers {
+                    write_f32(out, n);
+                }
             }
         }
     }
@@ -365,6 +406,34 @@ pub fn read_graph(data: &[u8], cursor: &mut usize) -> io::Result<FilterGraph> {
                 let channel = |bits: u8| [ColorChannel::R, ColorChannel::G, ColorChannel::B, ColorChannel::A][usize::from(bits & 3)];
                 FilterOp::DisplacementMap { input, map, scale_x, scale_y, x: channel(channels), y: channel(channels >> 2) }
             }
+            OP_LIGHTING => {
+                let input = read_input(data, cursor)?;
+                let flags = read_u8(data, cursor)?;
+                if flags & !15 != 0 || (flags >> 1) & 3 == 3 || (flags & 8 != 0 && (flags >> 1) & 3 != 2) {
+                    return Err(bad(format!("unknown lighting flags 0x{flags:02x}")));
+                }
+                let color = Color::rgb(read_u8(data, cursor)?, read_u8(data, cursor)?, read_u8(data, cursor)?);
+                let surface_scale = read_f32(data, cursor)?;
+                let constant = read_f32(data, cursor)?;
+                let reflection = if flags & 1 != 0 {
+                    Reflection::Specular { constant, exponent: read_f32(data, cursor)? }
+                } else {
+                    Reflection::Diffuse { constant }
+                };
+                let mut number = || read_f32(data, cursor);
+                let light = match (flags >> 1) & 3 {
+                    0 => LightSource::Distant { azimuth: number()?, elevation: number()? },
+                    1 => LightSource::Point { x: number()?, y: number()?, z: number()? },
+                    _ => {
+                        let (x, y, z) = (number()?, number()?, number()?);
+                        let (at_x, at_y, at_z) = (number()?, number()?, number()?);
+                        let focus = number()?;
+                        let cone = if flags & 8 != 0 { Some(number()?) } else { None };
+                        LightSource::Spot { x, y, z, at_x, at_y, at_z, focus, cone }
+                    }
+                };
+                FilterOp::Lighting { input, reflection, surface_scale, light, color, scale: (1.0, 1.0), origin: (0.0, 0.0) }
+            }
             other => return Err(bad(format!("unknown filter op {other}"))),
         };
         nodes.push(FilterNode { op, region, linear: flags & FLAG_LINEAR != 0 });
@@ -377,6 +446,10 @@ pub fn read_graph(data: &[u8], cursor: &mut usize) -> io::Result<FilterGraph> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lit(reflection: Reflection, light: LightSource) -> FilterNode {
+        FilterNode::new(FilterOp::Lighting { input: FilterInput::Node(0), reflection, surface_scale: 2.5, light, color: Color::rgb(200, 100, 50), scale: (1.0, 1.0), origin: (0.0, 0.0) })
+    }
 
     fn sample() -> FilterGraph {
         let mut values = [0.0; 20];
@@ -441,6 +514,10 @@ mod tests {
                 FilterNode::new(FilterOp::Turbulence { fractal: false, base_x: 0.0, base_y: 0.0, octaves: 0, seed: 2_000_000_000, stitch: false, origin: (0.0, 0.0) }),
                 FilterNode::new(FilterOp::DisplacementMap { input: FilterInput::Node(13), map: FilterInput::Node(14), scale_x: 30.0, scale_y: -12.5, x: ColorChannel::R, y: ColorChannel::A }),
                 FilterNode::new(FilterOp::DisplacementMap { input: FilterInput::SourceGraphic, map: FilterInput::SourceAlpha, scale_x: 0.0, scale_y: 4.0, x: ColorChannel::B, y: ColorChannel::G }),
+                lit(Reflection::Diffuse { constant: 0.75 }, LightSource::Distant { azimuth: 45.0, elevation: 30.5 }),
+                lit(Reflection::Specular { constant: 1.5, exponent: 20.0 }, LightSource::Point { x: 10.0, y: -20.0, z: 30.25 }),
+                lit(Reflection::Diffuse { constant: 1.0 }, LightSource::Spot { x: 1.0, y: 2.0, z: 3.0, at_x: 4.0, at_y: 5.0, at_z: 0.0, focus: 2.0, cone: Some(30.0) }),
+                lit(Reflection::Specular { constant: 1.0, exponent: 1.0 }, LightSource::Spot { x: 0.0, y: 0.0, z: 5.0, at_x: 0.0, at_y: 0.0, at_z: 0.0, focus: 1.0, cone: None }),
             ],
         }
     }
@@ -557,5 +634,44 @@ mod tests {
         let back = read_graph(&buf, &mut 0).unwrap();
         g.nodes[0].op = FilterOp::Turbulence { fractal: false, base_x: 0.5, base_y: 0.125, octaves: 255, seed: i32::MIN, stitch: false, origin: (0.0, 0.0) };
         assert_eq!(back, g);
+    }
+
+    #[test]
+    fn lighting_keeps_its_light_and_drops_the_pixel_frame() {
+        let op = FilterOp::Lighting {
+            input: FilterInput::SourceAlpha,
+            reflection: Reflection::Specular { constant: 0.5, exponent: 8.0 },
+            surface_scale: -3.0,
+            light: LightSource::Spot { x: 1.5, y: 2.5, z: 3.5, at_x: 0.0, at_y: 0.0, at_z: 0.0, focus: 4.0, cone: Some(15.0) },
+            color: Color::rgb(1, 2, 3),
+            scale: (4.0, -4.0),
+            origin: (7.0, 9.0),
+        };
+        let mut buf = Vec::new();
+        write_graph(&mut buf, &FilterGraph { nodes: vec![FilterNode::new(op)] });
+        let back = read_graph(&buf, &mut 0).unwrap();
+        let FilterOp::Lighting { scale, origin, reflection, light, .. } = back.nodes[0].op else { panic!() };
+        assert_eq!((scale, origin), ((1.0, 1.0), (0.0, 0.0)), "the frame is set by scaled, not stored");
+        assert_eq!(reflection, Reflection::Specular { constant: 0.5, exponent: 8.0 });
+        assert!(matches!(light, LightSource::Spot { cone: Some(c), focus, .. } if c == 15.0 && focus == 4.0));
+    }
+
+    #[test]
+    fn lighting_refuses_flags_that_mean_nothing() {
+        let node = |flags: u8| {
+            let mut b = vec![1, 0, OP_LIGHTING, 0, 0, flags, 1, 2, 3];
+            for _ in 0..12 {
+                write_f32(&mut b, 1.0);
+            }
+            b
+        };
+        assert!(read_graph(&node(0b0000), &mut 0).is_ok(), "diffuse distant");
+        assert!(read_graph(&node(0b0011), &mut 0).is_ok(), "specular point");
+        assert!(read_graph(&node(0b0100), &mut 0).is_ok(), "diffuse spot");
+        assert!(read_graph(&node(0b1100), &mut 0).is_ok(), "diffuse spot with a cone");
+        assert!(read_graph(&node(0b1010), &mut 0).is_err(), "a cone on a point light");
+        assert!(read_graph(&node(0b1000), &mut 0).is_err(), "a cone on a distant light");
+        assert!(read_graph(&node(0b0110), &mut 0).is_err(), "light kind 3");
+        assert!(read_graph(&node(0b1_0000), &mut 0).is_err(), "a flag bit above the cone");
     }
 }

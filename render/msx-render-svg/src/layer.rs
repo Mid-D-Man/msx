@@ -246,6 +246,38 @@ fn graph_primitives(graph: &msx_ast::FilterGraph, input: &str, result: &str, pre
                 color.b,
                 num(f64::from(color.a) / 255.0)
             ),
+            FilterOp::Lighting { input: i, reflection, surface_scale, light, color, .. } => {
+                use msx_ast::{LightSource as L, Reflection as R};
+                let source = match light {
+                    L::Distant { azimuth, elevation } => format!(r#"<feDistantLight azimuth="{}" elevation="{}"/>"#, num(*azimuth), num(*elevation)),
+                    L::Point { x, y, z } => format!(r#"<fePointLight x="{}" y="{}" z="{}"/>"#, num(*x), num(*y), num(*z)),
+                    L::Spot { x, y, z, at_x, at_y, at_z, focus, cone } => {
+                        let cone = cone.map(|c| format!(r#" limitingConeAngle="{}""#, num(c))).unwrap_or_default();
+                        format!(
+                            r#"<feSpotLight x="{}" y="{}" z="{}" pointsAtX="{}" pointsAtY="{}" pointsAtZ="{}" specularExponent="{}"{cone}/>"#,
+                            num(*x),
+                            num(*y),
+                            num(*z),
+                            num(*at_x),
+                            num(*at_y),
+                            num(*at_z),
+                            num(*focus)
+                        )
+                    }
+                };
+                let (tag, constants) = match reflection {
+                    R::Diffuse { constant } => ("feDiffuseLighting", format!(r#" diffuseConstant="{}""#, num(*constant))),
+                    R::Specular { constant, exponent } => ("feSpecularLighting", format!(r#" specularConstant="{}" specularExponent="{}""#, num(*constant), num(*exponent))),
+                };
+                format!(
+                    r#"<{tag} in="{}" surfaceScale="{}"{constants} lighting-color="rgb({},{},{})"{attrs}>{source}</{tag}>"#,
+                    name_of(*i),
+                    num(*surface_scale),
+                    color.r,
+                    color.g,
+                    color.b
+                )
+            }
             FilterOp::Composite { a, b, op } => {
                 let k = match op {
                     CompositeOp::Arithmetic { k1, k2, k3, k4 } => format!(r#" k1="{}" k2="{}" k3="{}" k4="{}""#, num(*k1), num(*k2), num(*k3), num(*k4)),
@@ -393,6 +425,22 @@ mod graph_tests {
         assert!(svg.contains(r#"<feDisplacementMap in="SourceGraphic" in2="fx3-n0" scale="15" xChannelSelector="R" yChannelSelector="A" color-interpolation-filters="sRGB" result="out"/>"#), "{svg}");
         let plain = emit(FilterGraph { nodes: vec![FilterNode::new(FilterOp::Turbulence { fractal: false, base_x: 0.0, base_y: 0.0, octaves: 0, seed: 0, stitch: false, origin: (0.0, 0.0) })] }, "SourceGraphic");
         assert!(plain.contains(r#"numOctaves="0" seed="0" stitchTiles="noStitch" type="turbulence""#), "{plain}");
+    }
+
+    #[test]
+    fn lighting_is_written_with_its_light_source() {
+        use msx_ast::{LightSource as L, Reflection as R};
+        let lit = |reflection, light| FilterNode::new(FilterOp::Lighting { input: In::SourceAlpha, reflection, surface_scale: 3.0, light, color: msx_ast::Color::rgb(10, 20, 30), scale: (9.0, 9.0), origin: (5.0, 5.0) });
+        let svg = emit(FilterGraph { nodes: vec![lit(R::Diffuse { constant: 0.5 }, L::Distant { azimuth: 45.0, elevation: 60.0 })] }, "SourceGraphic");
+        assert!(svg.contains(r#"<feDiffuseLighting in="SourceAlpha" surfaceScale="3" diffuseConstant="0.5" lighting-color="rgb(10,20,30)" color-interpolation-filters="sRGB" result="out"><feDistantLight azimuth="45" elevation="60"/></feDiffuseLighting>"#), "{svg}");
+        let svg = emit(FilterGraph { nodes: vec![lit(R::Specular { constant: 2.0, exponent: 12.0 }, L::Point { x: 1.0, y: 2.0, z: 3.0 })] }, "SourceGraphic");
+        assert!(svg.contains(r#"<feSpecularLighting in="SourceAlpha" surfaceScale="3" specularConstant="2" specularExponent="12""#) && svg.contains(r#"<fePointLight x="1" y="2" z="3"/></feSpecularLighting>"#), "{svg}");
+        let spot = L::Spot { x: 1.0, y: 2.0, z: 3.0, at_x: 4.0, at_y: 5.0, at_z: 6.0, focus: 7.0, cone: Some(25.0) };
+        let svg = emit(FilterGraph { nodes: vec![lit(R::Diffuse { constant: 1.0 }, spot)] }, "SourceGraphic");
+        assert!(svg.contains(r#"<feSpotLight x="1" y="2" z="3" pointsAtX="4" pointsAtY="5" pointsAtZ="6" specularExponent="7" limitingConeAngle="25"/>"#), "{svg}");
+        let no_cone = L::Spot { x: 0.0, y: 0.0, z: 1.0, at_x: 0.0, at_y: 0.0, at_z: 0.0, focus: 1.0, cone: None };
+        let svg = emit(FilterGraph { nodes: vec![lit(R::Diffuse { constant: 1.0 }, no_cone)] }, "SourceGraphic");
+        assert!(!svg.contains("limitingConeAngle"), "{svg}");
     }
 
     #[test]

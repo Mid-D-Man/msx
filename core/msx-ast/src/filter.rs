@@ -6,7 +6,8 @@
 //! form of an SVG `<filter>` that a chain of single input effects cannot say:
 //! `feFlood`, `feComposite`, `feMerge`, `feBlend`, `feComponentTransfer`,
 //! `feMorphology`, `feTile`, `feConvolveMatrix`, `feTurbulence`,
-//! `feDisplacementMap`, named results and primitive regions. Wire version 3.
+//! `feDisplacementMap`, `feDiffuseLighting`, `feSpecularLighting`, named results
+//! and primitive regions. Wire version 3.
 //!
 //! The result of the graph is the result of its last node. A node can only
 //! read nodes before it, so a graph has no cycles and is evaluated in order.
@@ -151,6 +152,29 @@ impl ColorChannel {
     }
 }
 
+/// The light of a lighting primitive, in the units of the layer. Angles are in
+/// degrees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LightSource {
+    /// A light infinitely far away, from the direction `azimuth` in the plane
+    /// of the layer and `elevation` above it.
+    Distant { azimuth: f64, elevation: f64 },
+    Point { x: f64, y: f64, z: f64 },
+    /// A positional light that points at `(at_x, at_y, at_z)`. `focus` is the
+    /// exponent that narrows the beam and `cone` the half angle outside of which
+    /// nothing is lit.
+    Spot { x: f64, y: f64, z: f64, at_x: f64, at_y: f64, at_z: f64, focus: f64, cone: Option<f64> },
+}
+
+/// How a lighting primitive reflects the light.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Reflection {
+    /// `feDiffuseLighting`: opaque.
+    Diffuse { constant: f64 },
+    /// `feSpecularLighting`: the alpha is the largest of the three colors.
+    Specular { constant: f64, exponent: f64 },
+}
+
 /// One channel of `feComponentTransfer`, on straight values in 0 to 1.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TransferFn {
@@ -261,6 +285,13 @@ pub enum FilterOp {
     /// as transparent. The map is read in the space of the node and the result
     /// keeps the space of `input`.
     DisplacementMap { input: FilterInput, map: FilterInput, scale_x: f64, scale_y: f64, x: ColorChannel, y: ColorChannel },
+    /// `feDiffuseLighting` and `feSpecularLighting`: the alpha of `input` is a
+    /// surface that is `surface_scale` units high where it is opaque, lit by
+    /// `light` in `color` (read in the space of the node). `scale` is the
+    /// pixels per unit of the layer on each axis, negative where the layer is
+    /// flipped, and `origin` where the layer origin lies in pixels. They are
+    /// `(1, 1)` and `(0, 0)` in a stored graph, and `scaled` sets them.
+    Lighting { input: FilterInput, reflection: Reflection, surface_scale: f64, light: LightSource, color: Color, scale: (f64, f64), origin: (f64, f64) },
 }
 
 impl FilterOp {
@@ -268,6 +299,7 @@ impl FilterOp {
     pub fn inputs(&self) -> Vec<FilterInput> {
         match self {
             FilterOp::Flood { .. } | FilterOp::Turbulence { .. } => Vec::new(),
+            FilterOp::Lighting { input, .. } => vec![*input],
             FilterOp::Composite { a, b, .. } | FilterOp::Blend { a, b, .. } => vec![*a, *b],
             FilterOp::DisplacementMap { input, map, .. } => vec![*input, *map],
             FilterOp::Merge { inputs } => inputs.clone(),
@@ -296,6 +328,7 @@ impl FilterOp {
             FilterOp::ConvolveMatrix { .. } => "convolve_matrix",
             FilterOp::Turbulence { .. } => "turbulence",
             FilterOp::DisplacementMap { .. } => "displacement_map",
+            FilterOp::Lighting { .. } => "lighting",
         }
     }
 }
@@ -387,6 +420,18 @@ impl FilterGraph {
                 FilterOp::Tile { .. } => true,
                 FilterOp::Turbulence { base_x, base_y, origin, .. } => finite(&[*base_x, *base_y, origin.0, origin.1]) && *base_x >= 0.0 && *base_y >= 0.0,
                 FilterOp::DisplacementMap { scale_x, scale_y, .. } => finite(&[*scale_x, *scale_y]),
+                FilterOp::Lighting { reflection, surface_scale, light, scale, origin, .. } => {
+                    let reflection_ok = match reflection {
+                        Reflection::Diffuse { constant } => finite(&[*constant]),
+                        Reflection::Specular { constant, exponent } => finite(&[*constant, *exponent]),
+                    };
+                    let light_ok = match light {
+                        LightSource::Distant { azimuth, elevation } => finite(&[*azimuth, *elevation]),
+                        LightSource::Point { x, y, z } => finite(&[*x, *y, *z]),
+                        LightSource::Spot { x, y, z, at_x, at_y, at_z, focus, cone } => finite(&[*x, *y, *z, *at_x, *at_y, *at_z, *focus]) && cone.is_none_or(|c| c.is_finite()),
+                    };
+                    reflection_ok && light_ok && finite(&[*surface_scale, scale.0, scale.1, origin.0, origin.1])
+                }
                 FilterOp::ConvolveMatrix { columns, rows, kernel, divisor, bias, target_x, target_y, .. } => {
                     *columns >= 1
                         && *rows >= 1
@@ -440,6 +485,10 @@ impl FilterGraph {
                     }
                     FilterOp::DisplacementMap { input, map, scale_x, scale_y, x, y } => {
                         FilterOp::DisplacementMap { input: *input, map: *map, scale_x: scale_x * m.a.hypot(m.c), scale_y: scale_y * m.b.hypot(m.d), x: *x, y: *y }
+                    }
+                    FilterOp::Lighting { input, reflection, surface_scale, light, color, .. } => {
+                        let scale = (m.a.hypot(m.c).copysign(m.a), m.b.hypot(m.d).copysign(m.d));
+                        FilterOp::Lighting { input: *input, reflection: *reflection, surface_scale: *surface_scale, light: *light, color: *color, scale, origin: (m.e, m.f) }
                     }
                     other => other.clone(),
                 };

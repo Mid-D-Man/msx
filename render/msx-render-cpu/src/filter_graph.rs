@@ -10,12 +10,15 @@
 //! reach them. A node with a region clears everything outside it.
 //! `feTurbulence` makes noise in the space of its node (see `filter_noise.rs`),
 //! and `feDisplacementMap` moves the pixels of its input and keeps their space.
+//! `feDiffuseLighting` and `feSpecularLighting` light the alpha of their input
+//! (see `filter_lighting.rs`) in the color space of the node.
 
-use msx_ast::{BlendMode, CompositeOp, ConvolveEdge, FilterGraph, FilterInput, FilterNode, FilterOp, FilterRegion, TransferFn};
+use msx_ast::{BlendMode, Color, CompositeOp, ConvolveEdge, FilterGraph, FilterInput, FilterNode, FilterOp, FilterRegion, LightSource, Reflection, TransferFn};
 use rayon::prelude::*;
 use tiny_skia::Pixmap;
 
 use crate::effects::{blur_rows, transpose};
+use crate::filter_lighting::{lighting_cells, Beam, Lit, Model};
 use crate::filter_noise::{noise_cells, Noise};
 
 /// A premultiplied RGBA image, four `f32` per pixel in 0 to 1.
@@ -262,6 +265,56 @@ fn evaluate(node: &FilterNode, get: &mut impl FnMut(FilterInput, Option<bool>) -
             let src = get(*input, None);
             displacement_map(src, &map, device_rect(width, height, node.region), width, height, [*scale_x as f32, *scale_y as f32], [x.index(), y.index()])
         }
+        FilterOp::Lighting { input, reflection, surface_scale, light, color, scale, origin } => {
+            // Lighting only reads the alpha, which no color space changes.
+            let src = get(*input, None);
+            let mut blank = Img::transparent(len);
+            blank.linear = linear;
+            if scale.0 == 0.0 || scale.1 == 0.0 {
+                return blank;
+            }
+            let rect = device_rect(width, height, node.region);
+            let lit = lit_of(reflection, light, *surface_scale, *color, *scale, *origin, linear);
+            paste(&blank, width, rect, &lighting_cells(&src.data, width, rect, &lit))
+        }
+    }
+}
+
+/// The lighting of a node in the form the kernel reads: the light as vectors, the color in the space of the node.
+fn lit_of(reflection: &Reflection, light: &LightSource, surface_scale: f64, color: Color, scale: (f64, f64), origin: (f64, f64), linear: bool) -> Lit {
+    let model = match *reflection {
+        Reflection::Diffuse { constant } => Model::Diffuse { constant: constant as f32 },
+        Reflection::Specular { constant, exponent } => Model::Specular { constant: constant as f32, exponent: exponent as f32 },
+    };
+    let beam = match *light {
+        LightSource::Distant { azimuth, elevation } => {
+            let (azimuth, elevation) = ((azimuth as f32).to_radians(), (elevation as f32).to_radians());
+            Beam::Distant { direction: [azimuth.cos() * elevation.cos(), azimuth.sin() * elevation.cos(), elevation.sin()] }
+        }
+        LightSource::Point { x, y, z } => Beam::Point { position: [x as f32, y as f32, z as f32] },
+        LightSource::Spot { x, y, z, at_x, at_y, at_z, focus, cone } => {
+            let axis = [(at_x - x) as f32, (at_y - y) as f32, (at_z - z) as f32];
+            let length = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
+            Beam::Spot {
+                position: [x as f32, y as f32, z as f32],
+                // A light that points at itself has no direction and lights nothing.
+                direction: if length == 0.0 { [0.0; 3] } else { axis.map(|v| v / length) },
+                focus: focus as f32,
+                cone: cone.map(|angle| (angle as f32).to_radians().cos()),
+            }
+        }
+    };
+    let channel = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if linear { to_linear(c) } else { c }
+    };
+    Lit {
+        model,
+        beam,
+        surface_scale: surface_scale as f32,
+        color: [channel(color.r), channel(color.g), channel(color.b)],
+        scale: [scale.0 as f32, scale.1 as f32],
+        origin: [origin.0 as f32, origin.1 as f32],
     }
 }
 
@@ -1124,5 +1177,69 @@ mod tests {
         let sum = |p: &Pixmap| p.data().chunks_exact(4).map(|px| u32::from(px[0]) + u32::from(px[1]) + u32::from(px[2])).sum::<u32>();
         assert_eq!(alphas(&s), alphas(&l), "the space does not touch the alpha");
         assert!(sum(&l) > sum(&s), "linear values lifted to sRGB are lighter: {} against {}", sum(&l), sum(&s));
+    }
+
+    fn lit_node(light: LightSource, region: Option<FilterRegion>, linear: bool) -> FilterGraph {
+        let mut n = node(FilterOp::Lighting {
+            input: SourceAlpha,
+            reflection: Reflection::Diffuse { constant: 1.0 },
+            surface_scale: 1.0,
+            light,
+            color: Color::rgb(128, 128, 128),
+            scale: (1.0, 1.0),
+            origin: (0.0, 0.0),
+        });
+        n.region = region;
+        n.linear = linear;
+        FilterGraph { nodes: vec![n] }
+    }
+
+    #[test]
+    fn lighting_shades_the_alpha_and_ignores_the_color_of_the_layer() {
+        let overhead = LightSource::Distant { azimuth: 0.0, elevation: 90.0 };
+        let mut p = opaque_red_at(12, 12, &[]);
+        for y in 4..8 {
+            for x in 4..8 {
+                let i = (y * 12 + x) * 4;
+                p.data_mut()[i..i + 4].copy_from_slice(&[255, 0, 0, 255]);
+            }
+        }
+        apply_graph(&mut p, &lit_node(overhead, None, false));
+        assert_eq!(at(&p, 0, 0), [128, 128, 128, 255], "flat ground is lit straight on, in gray");
+        assert_eq!(at(&p, 5, 5), [128, 128, 128, 255], "so is the flat top of the square");
+        assert_ne!(at(&p, 3, 5), [128, 128, 128, 255], "the edge of the square is a slope");
+        assert!(alphas(&p).iter().all(|&a| a == 255), "diffuse light is opaque");
+    }
+
+    #[test]
+    fn lighting_in_a_linear_node_gives_the_same_gray_after_the_round_trip() {
+        let overhead = LightSource::Distant { azimuth: 0.0, elevation: 90.0 };
+        let mut a = pm(6, 6);
+        apply_graph(&mut a, &lit_node(overhead, None, false));
+        let mut b = pm(6, 6);
+        apply_graph(&mut b, &lit_node(overhead, None, true));
+        for (u, v) in at(&a, 3, 3).into_iter().zip(at(&b, 3, 3)) {
+            assert!(u.abs_diff(v) <= 1, "{:?} {:?}", at(&a, 3, 3), at(&b, 3, 3));
+        }
+    }
+
+    #[test]
+    fn lighting_paints_only_its_region_and_follows_the_scale() {
+        let region = Some(FilterRegion { x: 2.0, y: 2.0, width: 3.0, height: 3.0 });
+        let mut p = pm(8, 8);
+        apply_graph(&mut p, &lit_node(LightSource::Distant { azimuth: 0.0, elevation: 90.0 }, region, false));
+        assert_eq!(at(&p, 3, 3), [128, 128, 128, 255]);
+        assert_eq!(at(&p, 6, 6), [0, 0, 0, 0]);
+        assert_eq!(at(&p, 1, 3), [0, 0, 0, 0]);
+        // A point light 2 units up over (5, 5) is straight above pixel (10, 10) of a layer at twice the size.
+        let point = LightSource::Point { x: 5.0, y: 5.0, z: 2.0 };
+        let mut big = pm(24, 24);
+        apply_graph(&mut big, &lit_node(point, None, false).scaled(&msx_ast::Matrix2D::scale(2.0, 2.0)));
+        let brightest = (0..24 * 24).max_by_key(|i| big.data()[i * 4]).unwrap();
+        assert_eq!((brightest % 24, brightest / 24), (10, 10));
+        // Nothing to light when the layer is flattened.
+        let mut flat = pm(4, 4);
+        apply_graph(&mut flat, &lit_node(point, None, false).scaled(&msx_ast::Matrix2D { a: 0.0, b: 0.0, c: 0.0, d: 0.0, e: 0.0, f: 0.0 }));
+        assert!(alphas(&flat).iter().all(|&a| a == 0));
     }
 }

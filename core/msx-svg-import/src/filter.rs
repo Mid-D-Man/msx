@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 
-use msx_ast::{BlendMode, Color, ColorChannel, CompositeOp, ConvolveEdge, Effect, Element, FilterGraph, FilterInput, FilterNode, FilterOp, FilterRegion, Group, Layer, TransferFn, Transform};
+use msx_ast::{BlendMode, Color, ColorChannel, CompositeOp, LightSource, Reflection, ConvolveEdge, Effect, Element, FilterGraph, FilterInput, FilterNode, FilterOp, FilterRegion, Group, Layer, TransferFn, Transform};
 use roxmltree::Node;
 
 use crate::color_matrix as cm;
@@ -36,6 +36,10 @@ pub(crate) struct Step {
     pub offset: (f64, f64),
     /// The filter region as a clip, `None` when the filter has no region.
     pub region: Option<Element>,
+    /// The filter gives its region, so the content is cut to it before the
+    /// effects run, as resvg does. A region left at its default holds the
+    /// content nearly always, and the cut costs a layer.
+    pub clip_source: bool,
 }
 
 impl Step {
@@ -45,6 +49,12 @@ impl Step {
         if self.offset != (0.0, 0.0) {
             let transform = Some(Transform::Translate { x: self.offset.0, y: self.offset.1 });
             kids = vec![Element::Group(Group { children: kids, id: None, transform, style: None })];
+        }
+        // An effect at the edge of a small region sees nothing outside it.
+        if let (Some(region), true) = (&self.region, self.clip_source && !kids.is_empty()) {
+            let mut inner = Layer::new(kids);
+            inner.clip_path = Some(vec![region.clone()]);
+            kids = vec![Element::Layer(inner)];
         }
         let mut layer = Layer::new(kids);
         layer.effects = self.effects;
@@ -267,7 +277,7 @@ impl<'a, 'i> Importer<'a, 'i> {
                 if radius == 0.0 {
                     return Ok(None);
                 }
-                Ok(Some(Step { effects: vec![Effect::Blur { radius }], offset: (0.0, 0.0), region: None }))
+                Ok(Some(Step { effects: vec![Effect::Blur { radius }], offset: (0.0, 0.0), region: None, clip_source: false }))
             }
             "drop-shadow" => {
                 if has_top_level_comma(args) {
@@ -295,7 +305,7 @@ impl<'a, 'i> Importer<'a, 'i> {
                 }
                 let (color, opacity) = split_color_opacity(color.unwrap_or_else(|| self.color_of(*node)), 1.0);
                 let effect = Effect::DropShadow { offset_x: lengths[0], offset_y: lengths[1], blur_radius: blur, color, opacity };
-                Ok(Some(Step { effects: vec![effect], offset: (0.0, 0.0), region: None }))
+                Ok(Some(Step { effects: vec![effect], offset: (0.0, 0.0), region: None, clip_source: false }))
             }
             "grayscale" | "sepia" | "saturate" | "brightness" | "contrast" | "invert" | "opacity" => {
                 let amount = color_amount(args)?;
@@ -351,6 +361,7 @@ impl<'a, 'i> Importer<'a, 'i> {
         let attr = |name: &str| chain.iter().find_map(|n| n.attribute(name)).map(str::trim);
 
         let user_space = attr("filterUnits") == Some("userSpaceOnUse");
+        let clip_source = ["x", "y", "width", "height"].iter().any(|name| attr(name).is_some());
         let region = if user_space {
             let (vw, vh) = self.vp;
             let get = |name: &str, base: f64, default: f64| attr(name).and_then(parse_length).map(|l| l.to_px(16.0, base)).unwrap_or(default);
@@ -389,12 +400,12 @@ impl<'a, 'i> Importer<'a, 'i> {
 
         let (x, y, w, h) = region;
         match self.filter_primitives(&prims, primitive_scale) {
-            Ok((effects, offset)) => Ok(Some(Step { effects, offset, region: Some(plain_rect(x, y, x + w, y + h)) })),
+            Ok((effects, offset)) => Ok(Some(Step { effects, offset, region: Some(plain_rect(x, y, x + w, y + h)), clip_source })),
             // A filter that is not a chain of single input effects becomes a graph.
             Err(chain_why) => {
                 let object_units = attr("primitiveUnits") == Some("objectBoundingBox");
                 match self.filter_graph(&prims, object_units, region, bbox) {
-                    Ok(graph) => Ok(Some(Step { effects: vec![Effect::Graph(graph)], offset: (0.0, 0.0), region: Some(plain_rect(x, y, x + w, y + h)) })),
+                    Ok(graph) => Ok(Some(Step { effects: vec![Effect::Graph(graph)], offset: (0.0, 0.0), region: Some(plain_rect(x, y, x + w, y + h)), clip_source })),
                     Err(graph_why) => {
                         // The graph reports the primitive it could not take. The chain
                         // reason is the better one when the graph failed on the same.
@@ -433,8 +444,48 @@ impl<'a, 'i> Importer<'a, 'i> {
         Color { a: (opacity * 255.0).round() as u8, ..color }
     }
 
-    /// `flood-color` or `flood-opacity` of a primitive. These are not inherited
-    /// properties, so only the keyword `inherit` looks at the parent.
+    /// `feDiffuseLighting` and `feSpecularLighting`, as resvg reads them. The
+    /// first light source child is the light, and a primitive without one is
+    /// transparent black. `surfaceScale` and the constants are 1 when missing,
+    /// `lighting-color` is white, and `kernelUnitLength` is not read. The
+    /// positions of the light are in the user space of the filtered element,
+    /// whatever `primitiveUnits` says.
+    fn lighting_op(&self, prim: Node<'a, 'i>, input: FilterInput) -> FilterOp {
+        let light_node = prim.children().find(|n| n.is_element() && matches!(n.tag_name().name(), "feDistantLight" | "fePointLight" | "feSpotLight"));
+        let Some(light_node) = light_node else {
+            return FilterOp::Flood { color: Color::rgba(0, 0, 0, 0) };
+        };
+        let num = |node: &Node, name: &str, default: f64| number_attr(node, name).unwrap_or(default);
+        let light = match light_node.tag_name().name() {
+            "feDistantLight" => LightSource::Distant { azimuth: num(&light_node, "azimuth", 0.0), elevation: num(&light_node, "elevation", 0.0) },
+            "fePointLight" => LightSource::Point { x: num(&light_node, "x", 0.0), y: num(&light_node, "y", 0.0), z: num(&light_node, "z", 0.0) },
+            _ => LightSource::Spot {
+                x: num(&light_node, "x", 0.0),
+                y: num(&light_node, "y", 0.0),
+                z: num(&light_node, "z", 0.0),
+                at_x: num(&light_node, "pointsAtX", 0.0),
+                at_y: num(&light_node, "pointsAtY", 0.0),
+                at_z: num(&light_node, "pointsAtZ", 0.0),
+                focus: num(&light_node, "specularExponent", 1.0),
+                cone: number_attr(&light_node, "limitingConeAngle"),
+            },
+        };
+        let reflection = if prim.tag_name().name() == "feDiffuseLighting" {
+            Reflection::Diffuse { constant: num(&prim, "diffuseConstant", 1.0) }
+        } else {
+            Reflection::Specular { constant: num(&prim, "specularConstant", 1.0), exponent: num(&prim, "specularExponent", 1.0) }
+        };
+        let color = match self.flood_property(prim, "lighting-color").as_deref().map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("currentcolor") => self.color_of(prim),
+            Some(s) => parse_color(s).unwrap_or(Color::WHITE),
+            None => Color::WHITE,
+        };
+        FilterOp::Lighting { input, reflection, surface_scale: num(&prim, "surfaceScale", 1.0), light, color: Color { a: 255, ..color }, scale: (1.0, 1.0), origin: (0.0, 0.0) }
+    }
+
+    /// `flood-color`, `flood-opacity` or `lighting-color` of a primitive. These
+    /// are not inherited properties, so only the keyword `inherit` looks at the
+    /// parent.
     fn flood_property(&self, prim: Node<'a, 'i>, name: &str) -> Option<String> {
         let mut cur = Some(prim);
         while let Some(n) = cur {
@@ -567,6 +618,7 @@ impl<'a, 'i> Importer<'a, 'i> {
                 // A convolve matrix with a value that cannot work is skipped, as resvg does.
                 "feConvolveMatrix" => convolve_op(prim, input("in")).unwrap_or_else(|| passthrough(input("in"))),
                 "feTurbulence" => turbulence_op(prim),
+                "feDiffuseLighting" | "feSpecularLighting" => self.lighting_op(*prim, input("in")),
                 "feDisplacementMap" => displacement_op(prim, input("in"), input("in2"), scale),
                 "feDropShadow" => {
                     // blur and offset the alpha of the input, color it, and put the input over it
@@ -609,7 +661,7 @@ impl<'a, 'i> Importer<'a, 'i> {
                     }
                     // These work on the pixels of their region, so they get the filter region
                     // and its edge is where the window stops. Stitched noise tiles over it.
-                    ("feMorphology" | "feConvolveMatrix" | "feTurbulence", _) => {
+                    ("feMorphology" | "feConvolveMatrix" | "feTurbulence" | "feDiffuseLighting" | "feSpecularLighting", _) => {
                         region_of = Some(FilterRegion { x: region.0, y: region.1, width: region.2, height: region.3 });
                     }
                     _ => {}
@@ -888,7 +940,7 @@ fn color_step(values: cm::Matrix) -> Option<Step> {
     if cm::is_identity(&values) {
         return None;
     }
-    Some(Step { effects: vec![Effect::ColorMatrix { values: cm::tidy(values), linear: false }], offset: (0.0, 0.0), region: None })
+    Some(Step { effects: vec![Effect::ColorMatrix { values: cm::tidy(values), linear: false }], offset: (0.0, 0.0), region: None, clip_source: false })
 }
 
 fn has_top_level_comma(s: &str) -> bool {

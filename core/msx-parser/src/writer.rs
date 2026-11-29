@@ -112,7 +112,7 @@ fn num(v: f64) -> String {
 /// numbers is read as floats and never as a mix of integers and floats.
 /// A filter graph as one inline object. See `parse_graph` in `layer.rs`.
 fn graph_text(g: &msx_ast::FilterGraph) -> String {
-    use msx_ast::{CompositeOp, FilterOp, TransferFn};
+    use msx_ast::{CompositeOp, FilterOp, LightSource, Reflection, TransferFn};
 
     let list = |vs: &[f64]| vs.iter().map(|v| float(*v)).collect::<Vec<_>>().join(", ");
     let input = |i: msx_ast::FilterInput| quote(&i.source_name());
@@ -191,6 +191,44 @@ fn graph_text(g: &msx_ast::FilterGraph) -> String {
                     f.push(format!("scale_y = {}", float(*scale_y)));
                     f.push(format!("x_channel = {}", quote(x.source_name())));
                     f.push(format!("y_channel = {}", quote(y.source_name())));
+                }
+                FilterOp::Lighting { input: i, reflection, surface_scale, light, color, .. } => {
+                    f.push(format!("input = {}", input(*i)));
+                    match reflection {
+                        Reflection::Diffuse { constant } => {
+                            f.push(format!("reflection = {}", quote("diffuse")));
+                            f.push(format!("constant = {}", float(*constant)));
+                        }
+                        Reflection::Specular { constant, exponent } => {
+                            f.push(format!("reflection = {}", quote("specular")));
+                            f.push(format!("constant = {}", float(*constant)));
+                            f.push(format!("exponent = {}", float(*exponent)));
+                        }
+                    }
+                    f.push(format!("surface_scale = {}", float(*surface_scale)));
+                    f.push(format!("color = {}", color_value(*color)));
+                    match light {
+                        LightSource::Distant { azimuth, elevation } => {
+                            f.push(format!("light = {}", quote("distant")));
+                            f.push(format!("azimuth = {}", float(*azimuth)));
+                            f.push(format!("elevation = {}", float(*elevation)));
+                        }
+                        LightSource::Point { x, y, z } => {
+                            f.push(format!("light = {}", quote("point")));
+                            f.push(format!("x = {}", float(*x)));
+                            f.push(format!("y = {}", float(*y)));
+                            f.push(format!("z = {}", float(*z)));
+                        }
+                        LightSource::Spot { x, y, z, at_x, at_y, at_z, focus, cone } => {
+                            f.push(format!("light = {}", quote("spot")));
+                            for (name, v) in [("x", x), ("y", y), ("z", z), ("at_x", at_x), ("at_y", at_y), ("at_z", at_z), ("focus", focus)] {
+                                f.push(format!("{name} = {}", float(*v)));
+                            }
+                            if let Some(c) = cone {
+                                f.push(format!("cone = {}", float(*c)));
+                            }
+                        }
+                    }
                 }
                 FilterOp::ComponentTransfer { input: i, funcs } => {
                     f.push(format!("input = {}", input(*i)));
@@ -1020,7 +1058,10 @@ mod tests {
     }
 
     fn sample_graph() -> msx_ast::FilterGraph {
-        use msx_ast::{BlendMode, ColorChannel, CompositeOp, ConvolveEdge, FilterGraph, FilterInput as In, FilterNode, FilterOp, FilterRegion, TransferFn};
+        use msx_ast::{BlendMode, ColorChannel, CompositeOp, LightSource, Reflection, ConvolveEdge, FilterGraph, FilterInput as In, FilterNode, FilterOp, FilterRegion, TransferFn};
+        fn lit(reflection: Reflection, light: LightSource) -> FilterNode {
+            FilterNode::new(FilterOp::Lighting { input: In::Node(0), reflection, surface_scale: 2.5, light, color: Color::rgb(200, 100, 50), scale: (1.0, 1.0), origin: (0.0, 0.0) })
+        }
         let mut flood = FilterNode::new(FilterOp::Flood { color: Color::rgba(10, 20, 30, 128) });
         flood.region = Some(FilterRegion { x: 1.5, y: 2.0, width: 30.0, height: 40.0 });
         let mut arithmetic = FilterNode::new(FilterOp::Composite { a: In::Node(0), b: In::SourceAlpha, op: CompositeOp::Arithmetic { k1: 0.0, k2: 1.0, k3: 0.5, k4: -0.25 } });
@@ -1073,6 +1114,10 @@ mod tests {
                 FilterNode::new(FilterOp::Turbulence { fractal: true, base_x: 0.05, base_y: 0.01, octaves: 4, seed: -20, stitch: true, origin: (0.0, 0.0) }),
                 FilterNode::new(FilterOp::Turbulence { fractal: false, base_x: 0.0, base_y: 0.0, octaves: 0, seed: 7, stitch: false, origin: (0.0, 0.0) }),
                 FilterNode::new(FilterOp::DisplacementMap { input: In::SourceGraphic, map: In::Node(15), scale_x: 30.0, scale_y: -12.5, x: ColorChannel::R, y: ColorChannel::A }),
+                lit(Reflection::Diffuse { constant: 0.75 }, LightSource::Distant { azimuth: 45.0, elevation: 30.5 }),
+                lit(Reflection::Specular { constant: 1.5, exponent: 20.0 }, LightSource::Point { x: 10.0, y: -20.0, z: 30.25 }),
+                lit(Reflection::Diffuse { constant: 1.0 }, LightSource::Spot { x: 1.0, y: 2.0, z: 3.0, at_x: 4.0, at_y: 5.0, at_z: 0.0, focus: 2.0, cone: Some(30.0) }),
+                lit(Reflection::Specular { constant: 1.0, exponent: 1.0 }, LightSource::Spot { x: 0.0, y: 0.0, z: 5.0, at_x: 0.0, at_y: 0.0, at_z: 0.0, focus: 1.0, cone: None }),
             ],
         }
     }
@@ -1113,6 +1158,12 @@ mod tests {
         let n = graph_of(r#"{ op = "turbulence", noise = "fractal", base_x = 0.5, octaves = 3, seed = -4, stitch = true }, { op = "displacement_map", scale = 2.0, scale_y = 5.0, x_channel = "G", y_channel = "b" }"#).unwrap();
         assert!(matches!(n.nodes[0].op, msx_ast::FilterOp::Turbulence { fractal: true, octaves: 3, seed: -4, stitch: true, .. }));
         assert!(matches!(n.nodes[1].op, msx_ast::FilterOp::DisplacementMap { x: msx_ast::ColorChannel::G, y: msx_ast::ColorChannel::B, scale_x, scale_y, .. } if scale_x == 2.0 && scale_y == 5.0));
+        // Lighting reads white light, one for the constants, the scale and the focus, and no cone.
+        let n = graph_of(r##"{ op = "lighting", light = "distant" }, { op = "lighting", reflection = "specular", light = "spot", color = "#102030" }"##).unwrap();
+        assert!(matches!(n.nodes[0].op, msx_ast::FilterOp::Lighting { reflection: msx_ast::Reflection::Diffuse { constant }, surface_scale, light: msx_ast::LightSource::Distant { azimuth, elevation }, color, scale: (1.0, 1.0), origin: (0.0, 0.0), .. }
+            if constant == 1.0 && surface_scale == 1.0 && azimuth == 0.0 && elevation == 0.0 && color == msx_ast::Color::WHITE), "{:?}", n.nodes[0].op);
+        assert!(matches!(n.nodes[1].op, msx_ast::FilterOp::Lighting { reflection: msx_ast::Reflection::Specular { constant, exponent }, light: msx_ast::LightSource::Spot { focus, cone: None, .. }, color, .. }
+            if constant == 1.0 && exponent == 1.0 && focus == 1.0 && color == msx_ast::Color::rgb(16, 32, 48)), "{:?}", n.nodes[1].op);
         let g = graph_of(r#"{ op = "blur", rx = 2.0, ry = 2.0 }, { op = "offset", dx = 1.0, dy = 0.0 }"#).unwrap();
         assert!(matches!(g.nodes[0].op, msx_ast::FilterOp::Blur { input: msx_ast::FilterInput::SourceGraphic, .. }));
         assert!(matches!(g.nodes[1].op, msx_ast::FilterOp::Offset { input: msx_ast::FilterInput::Node(0), .. }));
@@ -1132,6 +1183,9 @@ mod tests {
             (r#"{ op = "turbulence", octaves = 1.5 }"#, "whole number"),
             (r#"{ op = "turbulence", seed = 3000000000 }"#, "whole number"),
             (r#"{ op = "displacement_map", x_channel = "z" }"#, "not r, g, b or a"),
+            (r#"{ op = "lighting" }"#, "needs `light`"),
+            (r#"{ op = "lighting", light = "area" }"#, "not distant, point or spot"),
+            (r#"{ op = "lighting", light = "point", reflection = "mirror" }"#, "not diffuse or specular"),
             (r#"{ op = "morphology", rx = -1.0 }"#, "morphology"),
             (r#"{ op = "convolve_matrix" }"#, "needs `kernel`"),
             (r#"{ op = "convolve_matrix", kernel = [1, 2, 3] }"#, "convolve_matrix"),

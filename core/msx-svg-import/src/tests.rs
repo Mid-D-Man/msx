@@ -3524,8 +3524,8 @@ fn filters_inherit_attributes_and_primitives_through_href() {
 fn primitives_without_a_layer_effect_are_reported_and_the_element_drawn_plain() {
     for body in [
         r#"<feImage/>"#,
-        r#"<feSpecularLighting><fePointLight/></feSpecularLighting>"#,
-        r#"<feGaussianBlur stdDeviation="3"/><feDiffuseLighting><feDistantLight/></feDiffuseLighting>"#,
+        r#"<feImage href="a.png"/>"#,
+        r#"<feGaussianBlur stdDeviation="3"/><feImage/>"#,
     ] {
         let i = filtered(&format!(r#"<filter id="f">{body}</filter>"#), SQUARE);
         assert!(matches!(i.scene.elements[0], Element::Rect(_)), "{body}");
@@ -4957,4 +4957,92 @@ fn noise_and_displacement_survive_import_write_and_parse() {
     let msx_ast::Effect::Graph(after) = &inner(&back.elements[0]).effects[0] else { panic!("{src}") };
     assert_eq!(before.nodes.len(), 2);
     assert_eq!(before, after);
+}
+
+fn lit_op(body: &str) -> msx_ast::FilterOp {
+    let nodes = nodes_of(body);
+    assert_eq!(nodes[0].region, Some(square_region()), "{body}: lighting works over the filter region");
+    nodes[0].op.clone()
+}
+
+#[test]
+fn a_diffuse_lighting_reads_its_attributes_and_the_first_light() {
+    use msx_ast::{FilterOp, LightSource as L, Reflection as R};
+    let op = lit_op(r##"<feDiffuseLighting surfaceScale="2" diffuseConstant="0.5" lighting-color="#102030"><feDistantLight azimuth="45" elevation="30"/><fePointLight x="1"/></feDiffuseLighting>"##);
+    let FilterOp::Lighting { reflection, surface_scale, light, color, scale, origin, input } = op else { panic!("{op:?}") };
+    assert_eq!((reflection, surface_scale, light), (R::Diffuse { constant: 0.5 }, 2.0, L::Distant { azimuth: 45.0, elevation: 30.0 }), "the first light wins");
+    assert_eq!(color, msx_ast::Color::rgb(16, 32, 48));
+    assert_eq!((scale, origin, input), ((1.0, 1.0), (0.0, 0.0), msx_ast::FilterInput::SourceGraphic));
+    // Every default: constants and scale 1, white light, a light at the origin.
+    let FilterOp::Lighting { reflection, surface_scale, light, color, .. } = lit_op("<feDiffuseLighting><fePointLight/></feDiffuseLighting>") else { panic!() };
+    assert_eq!((reflection, surface_scale, light, color), (R::Diffuse { constant: 1.0 }, 1.0, L::Point { x: 0.0, y: 0.0, z: 0.0 }, msx_ast::Color::WHITE));
+}
+
+#[test]
+fn a_specular_lighting_and_a_spot_light_read_theirs() {
+    use msx_ast::{FilterOp, LightSource as L, Reflection as R};
+    let op = lit_op(r#"<feSpecularLighting specularConstant="2" specularExponent="12"><feSpotLight x="1" y="2" z="3" pointsAtX="4" pointsAtY="5" pointsAtZ="6" specularExponent="7" limitingConeAngle="25"/></feSpecularLighting>"#);
+    let FilterOp::Lighting { reflection, light, .. } = op else { panic!() };
+    assert_eq!(reflection, R::Specular { constant: 2.0, exponent: 12.0 });
+    assert_eq!(light, L::Spot { x: 1.0, y: 2.0, z: 3.0, at_x: 4.0, at_y: 5.0, at_z: 6.0, focus: 7.0, cone: Some(25.0) });
+    let FilterOp::Lighting { reflection, light, .. } = lit_op("<feSpecularLighting><feSpotLight/></feSpecularLighting>") else { panic!() };
+    assert_eq!(reflection, R::Specular { constant: 1.0, exponent: 1.0 });
+    assert_eq!(light, L::Spot { x: 0.0, y: 0.0, z: 0.0, at_x: 0.0, at_y: 0.0, at_z: 0.0, focus: 1.0, cone: None });
+}
+
+#[test]
+fn lighting_without_a_light_source_is_transparent_black() {
+    let nodes = nodes_of("<feDiffuseLighting/><feSpecularLighting><title/></feSpecularLighting>");
+    for n in &nodes {
+        assert_eq!(n.op, msx_ast::FilterOp::Flood { color: msx_ast::Color::rgba(0, 0, 0, 0) });
+    }
+}
+
+#[test]
+fn the_lighting_color_follows_the_color_rules_of_flood_color() {
+    use msx_ast::FilterOp;
+    let color_of = |body: &str| match lit_op(body) {
+        FilterOp::Lighting { color, .. } => color,
+        other => panic!("{other:?}"),
+    };
+    let light = "<fePointLight/>";
+    assert_eq!(color_of(&format!(r#"<feDiffuseLighting style="lighting-color: red">{light}</feDiffuseLighting>"#)), msx_ast::Color::rgb(255, 0, 0));
+    assert_eq!(color_of(&format!(r#"<feDiffuseLighting lighting-color="nonsense">{light}</feDiffuseLighting>"#)), msx_ast::Color::WHITE, "a color that does not parse is white");
+    assert_eq!(color_of(&format!(r#"<feDiffuseLighting color="blue" lighting-color="currentColor">{light}</feDiffuseLighting>"#)), msx_ast::Color::rgb(0, 0, 255));
+    assert_eq!(color_of(&format!(r#"<feDiffuseLighting lighting-color="rgba(0,255,0,0.2)">{light}</feDiffuseLighting>"#)).a, 255, "the alpha of the color is not used");
+}
+
+#[test]
+fn lighting_survives_import_write_and_parse() {
+    let i = filtered(
+        r##"<filter id="f"><feSpecularLighting in="SourceAlpha" surfaceScale="3" specularConstant="1.5" specularExponent="20" lighting-color="#ffcc00" result="s"><feSpotLight x="10" y="20" z="30" pointsAtX="40" pointsAtY="50" pointsAtZ="0" specularExponent="2" limitingConeAngle="30"/></feSpecularLighting><feDiffuseLighting in="s" diffuseConstant="0.8"><feDistantLight azimuth="225" elevation="40"/></feDiffuseLighting></filter>"##,
+        SQUARE,
+    );
+    assert!(i.warnings.is_empty(), "{:?}", i.warnings);
+    let src = msx_parser::scene_to_msx(&i.scene).expect("written");
+    let back = msx_parser::parse_scene(&src).expect("parsed");
+    let inner = |e: &Element| match e {
+        Element::Layer(outer) => match &outer.children[0] {
+            Element::Layer(l) => l.clone(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    };
+    let msx_ast::Effect::Graph(before) = &filter_layer(&i).effects[0] else { panic!() };
+    let msx_ast::Effect::Graph(after) = &inner(&back.elements[0]).effects[0] else { panic!("{src}") };
+    assert_eq!(before.nodes.len(), 2);
+    assert_eq!(before, after);
+}
+
+#[test]
+fn a_filter_with_its_own_region_cuts_the_source_to_it_first() {
+    use msx_ast::Element;
+    let i = filtered(r#"<filter id="f" x="0.2" y="0.2" width="0.5" height="0.5"><feGaussianBlur stdDeviation="2"/></filter>"#, SQUARE);
+    let l = filter_layer(&i);
+    assert!(l.clip_path.is_some(), "the result is cut to the region");
+    let Element::Layer(inner) = &l.children[0] else { panic!("{:?}", l.children[0]) };
+    assert!(inner.clip_path.is_some() && inner.effects.is_empty(), "and so is the source, before the effects run");
+    // A region left at its default holds the content, so it costs no layer.
+    let i = filtered(r#"<filter id="f"><feGaussianBlur stdDeviation="2"/></filter>"#, SQUARE);
+    assert!(matches!(filter_layer(&i).children[0], Element::Rect(_)));
 }
