@@ -15,7 +15,7 @@ The CPU renderer rasterizes with `tiny-skia`, and evaluates signed distance fiel
 | Feature | SVG | CPU | GPU |
 |---|---|---|---|
 | Rect, circle, ellipse, line, polyline, polygon, path | yes | yes | yes |
-| Text | yes | yes, DejaVu Sans only | yes, DejaVu Sans only |
+| Text | yes | yes, Noto Sans only | yes, Noto Sans only |
 | Image | yes | yes | yes |
 | Group, use | yes | yes | yes, but a `use` of an `sdf` node, splat or image draws nothing |
 | Group style reaching its children | yes | no | no |
@@ -47,14 +47,14 @@ Where a gradient is not interpolated, the paint is the average of its stops. Tha
 
 - The rasterizer applies stroke width, dashes, caps, joins, the miter limit, the fill rule, `fill_opacity` and `stroke_opacity`.
 - Compositing for layers uses the shared blend functions in `msx-render-core`, which cover all twelve modes.
-- Text is drawn as glyph outlines from an embedded DejaVu Sans face, through the same path pipeline as other shapes. `font_family` is ignored and there is no OpenType shaping. See [Text](text.md).
+- Text is drawn as glyph outlines from embedded Noto Sans faces, through the same path pipeline as other shapes. `font_family` is ignored and there is no OpenType shaping beyond pair kerning. See [Text](text.md).
 - Linear and radial gradients are `tiny-skia` shaders mapped through the bounding box. Conic gradients have no `tiny-skia` shader, so the renderer rasterizes the shape coverage and colors each covered pixel itself.
 
 ### GPU
 
 - Elements draw in document order. Neighboring elements of one kind (vector shape, shader fill, `sdf` node, splat, image) share one draw, and a new draw starts when the kind changes.
 - Shapes, text and gradients share one vertex batch. A gradient is evaluated per fragment from its bounding box, so it interpolates on fills and strokes, and a gradient holds at most 32 stops. A longer list is resampled to 32 evenly spaced stops, which softens any hard stop past that limit.
-- Text is drawn from the same embedded DejaVu Sans outlines as on the CPU renderer. Shape and text edges are not antialiased.
+- Text is drawn from the same embedded Noto Sans outlines as on the CPU renderer. Shape and text edges are not antialiased.
 - A shader fill runs for real on shapes, SDF nodes, splats and shapes inside layers. Shader strokes fall back to the flat color, and a shape's `opacity` is not multiplied into the shader output.
 - When the shader file cannot be read, the GPU renderer paints `fallback_color` and prints a line on the standard error stream.
 - Layers composite in an isolated buffer with all twelve blend modes, and `blur`, `blur_xy` and `color_matrix` are the effects implemented. A `graph`, the shadows and the glows are skipped.

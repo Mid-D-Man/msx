@@ -6,7 +6,7 @@
 //! `Sdf`, `Splat`, and `Layer` (offscreen buffer + blend mode + opacity +
 //! effects, via `composite.rs`/`effects.rs`) are all wired up now.
 //!
-//! `Text` is drawn as glyph outlines from the embedded DejaVu Sans face
+//! `Text` is drawn as glyph outlines from the embedded Noto Sans faces
 //! (`msx-text`). `font_family` is ignored. Linear, radial and conic
 //! gradient fills and strokes are real gradients mapped through the shape
 //! bounding box (see `gradient.rs`); SDF and splat gradient fills still use

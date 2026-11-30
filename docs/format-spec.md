@@ -1046,7 +1046,7 @@ msx extract-media <file.msx> --id <id>    Pull a Def::Audio's raw bytes back out
 |---|---|
 | rect, circle, ellipse, line, polygon, polyline | ✅ all three renderers (SVG/CPU/GPU) |
 | path (all SVG commands) | ✅ all three renderers |
-| text | ✅ SVG, CPU and GPU. The CPU and GPU renderers use an embedded DejaVu Sans face and ignore `font_family` |
+| text | ✅ SVG, CPU and GPU. The CPU and GPU renderers use embedded Noto Sans faces and ignore `font_family` |
 | group + transform | ✅ all three renderers |
 | linear, radial gradient | ✅ interpolated on fills and strokes in SVG, CPU and GPU |
 | conic gradient | ⚠️ stored and round-tripped. CPU and GPU draw it, SVG draws nothing |

@@ -3,6 +3,10 @@
 //! path commands in user space (y down), so the CPU and GPU renderers draw
 //! it through their normal path pipelines, gradients and shader fills
 //! included.
+//!
+//! NOTICE: see docs/guide/text.md, section "Fonts". The faces are Noto Sans
+//! Regular, Bold and Italic, built by `scripts/fonts/build-text-fonts.py`. The
+//! `GPOS` pair kerning of a face is applied to every pair of glyphs.
 
 mod route;
 
@@ -13,20 +17,20 @@ use route::Route;
 pub use route::{path_length, path_point_at, path_points};
 
 use msx_ast::{FontStyle, FontWeight, Path, PathCommand, Point, Style, Text, TextAnchor, TextDecoration, WritingMode};
+use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
-static REGULAR_BYTES: &[u8] = include_bytes!("../fonts/DejaVuSans-subset.ttf");
-static BOLD_BYTES: &[u8] = include_bytes!("../fonts/DejaVuSans-Bold-subset.ttf");
+static REGULAR_BYTES: &[u8] = include_bytes!("../fonts/NotoSans-Regular-msx.ttf");
+static BOLD_BYTES: &[u8] = include_bytes!("../fonts/NotoSans-Bold-msx.ttf");
+static ITALIC_BYTES: &[u8] = include_bytes!("../fonts/NotoSans-Italic-msx.ttf");
 
 const DEFAULT_FONT_SIZE: f64 = 16.0;
-
-/// Horizontal shift per unit of height for `italic` and `oblique`, the tangent
-/// of a 12 degree slant.
-const SLANT: f64 = 0.2126;
 
 struct Faces {
     regular: Face<'static>,
     bold: Face<'static>,
+    /// Used for `italic` and `oblique`, also with a bold weight. There is no bold italic face.
+    italic: Face<'static>,
 }
 
 fn faces() -> &'static Faces {
@@ -34,6 +38,7 @@ fn faces() -> &'static Faces {
     FACES.get_or_init(|| Faces {
         regular: Face::parse(REGULAR_BYTES, 0).expect("embedded regular font parses"),
         bold: Face::parse(BOLD_BYTES, 0).expect("embedded bold font parses"),
+        italic: Face::parse(ITALIC_BYTES, 0).expect("embedded italic font parses"),
     })
 }
 
@@ -111,8 +116,7 @@ pub fn layout(text: &Text) -> Option<TextLayout> {
         (text.x + anchor_shift, text.y, text.x, text.y + baseline_shift(face, text.style.dominant_baseline.as_deref(), scale))
     };
 
-    let slant = if text.style.font_style.is_some_and(FontStyle::is_slanted) { SLANT } else { 0.0 };
-    let mut sink = Sink { commands: Vec::new(), m: [0.0; 6], slant, open: false };
+    let mut sink = Sink { commands: Vec::new(), m: [0.0; 6], open: false };
     let mut pen = 0.0f64;
     // On a path the text starts `x` past the start offset, moved by the anchor.
     let route_start = text.path.as_ref().map_or(0.0, |p| p.start_offset + text.x + anchor_shift);
@@ -205,7 +209,14 @@ fn pick_face(style: &Style) -> &'static Face<'static> {
         Some(FontWeight::Numeric(n)) => *n >= 600,
         _ => false,
     };
-    if bold { &f.bold } else { &f.regular }
+    // Like the font matching of resvg, a slanted style picks the italic face whatever the weight.
+    if style.font_style.is_some_and(FontStyle::is_slanted) {
+        &f.italic
+    } else if bold {
+        &f.bold
+    } else {
+        &f.regular
+    }
 }
 
 fn glyph_for(face: &Face<'_>, c: char) -> GlyphId {
@@ -225,10 +236,26 @@ fn total_advance(face: &Face<'_>, glyphs: &[GlyphId]) -> f64 {
     sum
 }
 
-/// Kerning from the legacy `kern` table, in font units. Only plain
-/// horizontal subtables are used; variable and state-machine subtables are
-/// skipped.
+/// Kerning in font units: the pair adjustments of the `GPOS` lookups, which
+/// the embedded fonts keep for the `kern` feature, or else the legacy `kern`
+/// table. Only plain horizontal subtables of the legacy table are used.
 fn kerning(face: &Face<'_>, left: GlyphId, right: GlyphId) -> f64 {
+    if let Some(gpos) = face.tables().gpos {
+        let mut total = 0.0;
+        for i in 0..gpos.lookups.len() {
+            let Some(lookup) = gpos.lookups.get(i) else { continue };
+            // The first subtable that covers the first glyph decides, as in a shaper.
+            for sub in lookup.subtables.into_iter::<PositioningSubtable>() {
+                if let PositioningSubtable::Pair(pair) = sub {
+                    if let Some(k) = pair_adjustment(&pair, left, right) {
+                        total += k;
+                        break;
+                    }
+                }
+            }
+        }
+        return total;
+    }
     let Some(kern) = face.tables().kern else { return 0.0 };
     let mut total = 0.0;
     for sub in kern.subtables {
@@ -239,6 +266,24 @@ fn kerning(face: &Face<'_>, left: GlyphId, right: GlyphId) -> f64 {
         }
     }
     total
+}
+
+/// The advance that a pair subtable gives the first glyph, `None` when the
+/// subtable does not apply: the first glyph is not covered, or in format 1 the
+/// pair is not listed. A format 2 subtable that covers the first glyph always
+/// applies, with 0 for a pair of classes that has no entry.
+fn pair_adjustment(pair: &PairAdjustment<'_>, left: GlyphId, right: GlyphId) -> Option<f64> {
+    match pair {
+        PairAdjustment::Format1 { coverage, sets } => {
+            let (first, _) = sets.get(coverage.get(left)?)?.get(right)?;
+            Some(f64::from(first.x_advance))
+        }
+        PairAdjustment::Format2 { coverage, classes, matrix } => {
+            coverage.get(left)?;
+            let first = matrix.get((classes.0.get(left), classes.1.get(right))).map(|(first, _)| first);
+            Some(first.map_or(0.0, |r| f64::from(r.x_advance)))
+        }
+    }
 }
 
 /// The matrix that stands a glyph on the route with its midpoint at distance
@@ -300,14 +345,12 @@ struct Sink {
     /// Maps a glyph point (x along the advance, y up, in font units) to user
     /// space: `X = m[0] x + m[2] y + m[4]` and `Y = m[1] x + m[3] y + m[5]`.
     m: [f64; 6],
-    /// Horizontal shift per unit of glyph height, zero for upright text.
-    slant: f64,
     open: bool,
 }
 
 impl Sink {
     fn pt(&self, x: f32, y: f32) -> Point {
-        let (x, y) = (f64::from(x) + f64::from(y) * self.slant, f64::from(y));
+        let (x, y) = (f64::from(x), f64::from(y));
         Point::new(self.m[0] * x + self.m[2] * y + self.m[4], self.m[1] * x + self.m[3] * y + self.m[5])
     }
 
@@ -892,7 +935,7 @@ mod tests {
     }
 
     #[test]
-    fn italic_slants_the_top_to_the_right() {
+    fn italic_is_its_own_face_and_oblique_is_the_same_face() {
         let right = |style: Option<FontStyle>| {
             let mut s = plain();
             s.font_style = style;
@@ -903,27 +946,72 @@ mod tests {
             }
             hi
         };
-        assert!(right(Some(FontStyle::Italic)) > right(None) + 2.0);
+        assert!(right(Some(FontStyle::Italic)) > right(None) - 1.0, "the italic H leans right");
         assert!((right(Some(FontStyle::Oblique)) - right(Some(FontStyle::Italic))).abs() < 1e-9);
         assert!((right(Some(FontStyle::Normal)) - right(None)).abs() < 1e-9);
+        let f = faces();
+        assert!(std::ptr::eq(pick_face(&{ let mut s = plain(); s.font_style = Some(FontStyle::Italic); s }), &f.italic));
+        assert!(!std::ptr::eq(&f.italic, &f.regular));
     }
 
     #[test]
-    fn italic_keeps_the_baseline_and_the_box() {
+    fn italic_keeps_the_baseline_and_the_height_of_the_box() {
         let up = layout(&text("H", plain())).unwrap();
         let mut s = plain();
         s.font_style = Some(FontStyle::Italic);
         let it = layout(&text("H", s)).unwrap();
-        assert_eq!(it.bounds, up.bounds);
+        assert_eq!((it.bounds.1, it.bounds.3), (up.bounds.1, up.bounds.3), "the faces share their vertical metrics");
         assert!((y_extent(&it.commands).1 - 50.0).abs() < 0.01);
     }
 
     #[test]
-    fn kerning_never_widens_a_known_pair() {
+    fn a_bold_italic_is_the_italic_face_as_there_is_no_bold_italic() {
+        let mut both = plain();
+        both.font_weight = Some(FontWeight::Bold);
+        both.font_style = Some(FontStyle::Italic);
+        let mut italic = plain();
+        italic.font_style = Some(FontStyle::Italic);
+        assert_eq!(layout(&text("Hamburg", both)).unwrap().commands, layout(&text("Hamburg", italic)).unwrap().commands);
+    }
+
+    #[test]
+    fn the_three_faces_share_their_vertical_metrics_and_em() {
+        let f = faces();
+        for face in [&f.bold, &f.italic] {
+            assert_eq!((face.units_per_em(), face.ascender(), face.descender()), (f.regular.units_per_em(), f.regular.ascender(), f.regular.descender()));
+        }
+        assert_eq!(f.regular.units_per_em(), 1000);
+    }
+
+    #[test]
+    fn symbols_that_noto_sans_lacks_come_from_the_fallback_glyphs() {
+        // Arrows, math and shapes were in the DejaVu fonts that this replaced, and stay.
+        for face in [&faces().regular, &faces().bold, &faces().italic] {
+            for c in ['\u{2192}', '\u{2260}', '\u{25CF}', '\u{2713}', 'A', '\u{e9}', '\u{416}', '\u{3a9}'] {
+                assert_ne!(glyph_for(face, c), GlyphId(0), "U+{:04X}", u32::from(c));
+            }
+        }
+        let l = layout(&text("\u{2192}", plain())).unwrap();
+        assert!(!l.commands.is_empty() && l.bounds.2 > 5.0, "{:?}", l.bounds);
+    }
+
+    #[test]
+    fn kerning_comes_from_the_gpos_pairs() {
         let f = &faces().regular;
         let a = f.glyph_index('A').unwrap();
         let v = f.glyph_index('V').unwrap();
         let k = kerning(f, a, v);
-        assert!(k <= 0.0, "AV kern should be zero or negative, got {k}");
+        assert!(k < 0.0, "AV pulls together, got {k}");
+        // The width of the pair is the two advances less the kerning.
+        let adv = |g| f64::from(f.glyph_hor_advance(g).unwrap());
+        assert!((total_advance(f, &[a, v]) - (adv(a) + adv(v) + k)).abs() < 1e-9);
+        // A pair that is not listed adjusts nothing.
+        let (i, j) = (f.glyph_index('i').unwrap(), f.glyph_index('j').unwrap());
+        assert_eq!(kerning(f, i, j), 0.0);
+        let sp = f.glyph_index(' ').unwrap();
+        assert_eq!(kerning(f, sp, sp), 0.0);
+        // Every face has some kerning.
+        assert!(kerning(&faces().bold, faces().bold.glyph_index('A').unwrap(), faces().bold.glyph_index('V').unwrap()) < 0.0);
+        assert!(kerning(&faces().italic, faces().italic.glyph_index('A').unwrap(), faces().italic.glyph_index('V').unwrap()) < 0.0);
     }
 }
