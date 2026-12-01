@@ -35,6 +35,12 @@ pub fn smooth_intersect(a: f32, b: f32, k: f32) -> f32 {
 /// Inigo Quilez's polynomial smooth minimum — the standard formula behind
 /// nearly every "smooth blend" SDF demo.
 fn smin(a: f32, b: f32, k: f32) -> f32 {
+    // An infinite side is the empty shape that a fold over children starts from.
+    // Blending it would compute infinity times zero, which is NaN, so the other
+    // side is the result.
+    if a.is_infinite() || b.is_infinite() {
+        return a.min(b);
+    }
     let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
     lerp(b, a, h) - k * h * (1.0 - h)
 }
@@ -83,6 +89,18 @@ mod tests {
         let hard = union(1.0, 1.0);
         let smooth = smooth_union(1.0, 1.0, 0.5);
         assert!(smooth < hard);
+    }
+
+    #[test]
+    fn a_smooth_blend_with_an_infinite_side_is_the_other_side() {
+        // A fold over children starts from infinity, the empty shape.
+        assert_eq!(smooth_union(f32::INFINITY, 3.0, 0.35), 3.0);
+        assert_eq!(smooth_union(-2.0, f32::INFINITY, 8.0), -2.0);
+        assert_eq!(smooth_union(f32::INFINITY, f32::INFINITY, 0.5), f32::INFINITY);
+        // An intersection with the whole plane keeps the other side, and so does a subtraction of nothing.
+        assert_eq!(smooth_intersect(f32::NEG_INFINITY, 4.0, 0.5), 4.0);
+        assert_eq!(smooth_subtract(-1.5, f32::INFINITY, 0.5), -1.5);
+        assert!(smooth_union(f32::INFINITY, 3.0, 0.35).is_finite());
     }
 
     #[test]

@@ -151,11 +151,13 @@ fn evaluate_tree(tree: &SdfTree, p: (f32, f32)) -> f32 {
             *angle_end as f32,
             *thickness as f32,
         ),
-        SdfTree::Union(children) => children.iter().map(|c| evaluate_tree(c, p)).fold(f32::INFINITY, msx_sdf::union),
+        // A union of no children is the empty shape, infinitely far away.
+        SdfTree::Union(children) => children.iter().map(|c| evaluate_tree(c, p)).reduce(msx_sdf::union).unwrap_or(f32::INFINITY),
         SdfTree::SmoothUnion { children, k } => children
             .iter()
             .map(|c| evaluate_tree(c, p))
-            .fold(f32::INFINITY, |acc, d| msx_sdf::smooth_union(acc, d, *k as f32)),
+            .reduce(|acc, d| msx_sdf::smooth_union(acc, d, *k as f32))
+            .unwrap_or(f32::INFINITY),
         SdfTree::Subtract { a, b } => msx_sdf::subtract(evaluate_tree(a, p), evaluate_tree(b, p)),
         SdfTree::SmoothSubtract { a, b, k } => {
             msx_sdf::smooth_subtract(evaluate_tree(a, p), evaluate_tree(b, p), *k as f32)
@@ -219,6 +221,38 @@ mod tests {
         let tree = SdfTree::Circle { cx: 0.0, cy: 0.0, r: 10.0 };
         assert!(evaluate_tree(&tree, (0.0, 0.0)) < 0.0);
         assert!(evaluate_tree(&tree, (50.0, 0.0)) > 0.0);
+    }
+
+    #[test]
+    fn a_smooth_union_is_a_finite_distance_that_blends_its_children() {
+        let c = |cx: f64| SdfTree::Circle { cx, cy: 0.0, r: 15.0 };
+        let one = SdfTree::SmoothUnion { children: vec![c(0.0)], k: 0.35 };
+        assert_eq!(evaluate_tree(&one, (3.0, 4.0)), evaluate_tree(&c(0.0), (3.0, 4.0)), "one child is that child");
+        let two = SdfTree::SmoothUnion { children: vec![c(-10.0), c(10.0)], k: 8.0 };
+        let hard = SdfTree::Union(vec![c(-10.0), c(10.0)]);
+        let at = (0.0, 14.0);
+        let (smooth, plain) = (evaluate_tree(&two, at), evaluate_tree(&hard, at));
+        assert!(smooth.is_finite() && smooth < plain, "{smooth} {plain}");
+        // Nothing in a union is nothing at all, not an error.
+        assert_eq!(evaluate_tree(&SdfTree::SmoothUnion { children: vec![], k: 1.0 }, at), f32::INFINITY);
+        assert_eq!(evaluate_tree(&SdfTree::Union(vec![]), at), f32::INFINITY);
+    }
+
+    #[test]
+    fn a_smooth_union_node_paints_its_pixels() {
+        let tree = SdfTree::SmoothUnion {
+            k: 0.35,
+            children: vec![SdfTree::Circle { cx: -10.0, cy: 0.0, r: 12.0 }, SdfTree::Circle { cx: 10.0, cy: 0.0, r: 12.0 }],
+        };
+        let mut node = SdfNode::new(tree, Paint::Color(Color::rgb(255, 0, 0)));
+        node.transform = Some(msx_ast::Transform::Translate { x: 30.0, y: 20.0 });
+        let mut pixmap = Pixmap::new(60, 40).unwrap();
+        rasterize_sdf(&mut pixmap, &node, Matrix2D::identity(), &Defs::build(&[]));
+        let px = |x: u32, y: u32| pixmap.pixel(x, y).unwrap();
+        assert_eq!((px(30, 20).red(), px(30, 20).alpha()), (255, 255), "the middle of the blend is filled");
+        assert_eq!(px(30, 2).alpha(), 0, "far from the shape nothing is");
+        let painted = pixmap.pixels().iter().filter(|p| p.alpha() > 0).count();
+        assert!(painted > 700, "{painted}");
     }
 
     #[test]

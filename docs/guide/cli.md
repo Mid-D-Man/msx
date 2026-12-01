@@ -48,7 +48,7 @@ Writes the binary form. The `-o` argument is required. `--no-compress` skips MBF
 msx rasterize <input> [-o <output>]
 ```
 
-Writes a PNG from the CPU renderer. The default output is the input name with `.png`. It draws no text and shows shader fills as their `fallback_color`.
+Writes a PNG from the CPU renderer. The default output is the input name with `.png`. It shows shader fills as their `fallback_color`.
 
 ## rasterize-gpu
 

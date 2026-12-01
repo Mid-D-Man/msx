@@ -280,6 +280,13 @@
       "note": "Shader fills run in the GPU renderer. This preview is the SVG renderer, which draws the shape without the shader."
     },
     {
+      "file": "aurora_emblem.msx",
+      "title": "Aurora emblem",
+      "category": "native",
+      "description": "One file that uses nearly everything at once: three WGSL shaders (on a rect, an SDF ring and text), splats, gradients, a mask, a blend mode, a blur, text on a path and keyframes, in a loop of 8 seconds.",
+      "note": "Shader fills run in the GPU renderer. This preview is the SVG renderer, which draws the scene with each shader's flat fallback color and leaves out the SDF ring."
+    },
+    {
       "file": "layer_shader_fill.msx",
       "title": "Shader fills inside a layer",
       "category": "native",

@@ -84,4 +84,16 @@ A renderer that cannot run WGSL paints the shape with `fallback_color`. That cov
 
 > **Limitation** A shader fills shapes only. A shader named in a `stroke` falls back to `fallback_color`. A shape's `opacity` is not multiplied into the shader output, so the shader controls its own alpha. The shader runs on the GPU renderer only, and the CPU and SVG output show the flat fallback color.
 
-Shaders also fill SDF nodes and splats on the GPU, and shapes inside a layer. The `sdf_shader_fill`, `splat_shader_fill` and `layer_shader_fill` examples show each case.
+Shaders also fill SDF nodes and splats on the GPU, and shapes inside a layer, and text. The `sdf_shader_fill`, `splat_shader_fill` and `layer_shader_fill` examples show each case.
+
+## Looping a shader
+
+A GIF from `animate-gpu` repeats, so a shader that is meant for one has to return to its first frame at the end. The examples do this by giving every use of `time` the same angle, `time * cycles * (TAU / LOOP_SECONDS)` with a whole number of `cycles`, and by moving things around circles of that angle (`cos t`, `sin t`) instead of along straight lines. Every harmonic is a whole multiple of the angle, so the picture closes after `LOOP_SECONDS` whatever the `speed` uniform says.
+
+## One scene with everything
+
+The `aurora_emblem` example puts the pieces of this page and the rest of the guide in one file. Three shaders (`aurora.wgsl`, `portal.wgsl` and `liquid_metal.wgsl`) fill a rect, a signed distance field and text. Splats are the stars and the lens streak, gradients make the halo and the vignette, a luminance mask fades the reflection of the title, a blend mode and a blur make the glow, a caption runs around the ring on a path, and keyframes turn the ring and the caption in an 8 second loop. Its binary form is under 2 KB. The CPU and SVG renderers draw the same file with the flat `fallback_color` of each shader, so it degrades to a calm picture instead of failing.
+
+```
+cargo run --release --features gpu -- animate-gpu examples/aurora_emblem.msx -o aurora_emblem.gif --duration 8 --fps 15
+```

@@ -18,9 +18,9 @@
       style = { fill = #ffd200, font_size = 22, text_decoration = "line-through" } }
     { type = "text", x = 30, y = 250, content = "italic, oblique and bold italic",
       style = { fill = #ffffff, font_size = 22, font_style = "italic" } }
-    { type = "text", x = 30, y = 285, content = "The slant is a synthesized 12 degrees",
+    { type = "text", x = 30, y = 285, content = "Oblique draws the italic face too",
       style = { fill = #e94560, font_size = 22, font_style = "oblique" } }
-    { type = "text", x = 30, y = 320, content = "Bold and italic together",
+    { type = "text", x = 30, y = 320, content = "Bold italic is the italic face",
       style = { fill = #f7971e, font_size = 22, font_weight = "bold", font_style = "italic" } }
     { type = "text", x = 600, y = 100, content = "vertical text",
       style = { fill = #43e97b, font_size = 22, writing_mode = "vertical-rl" } }
