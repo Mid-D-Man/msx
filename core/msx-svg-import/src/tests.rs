@@ -5046,3 +5046,83 @@ fn a_filter_with_its_own_region_cuts_the_source_to_it_first() {
     let i = filtered(r#"<filter id="f"><feGaussianBlur stdDeviation="2"/></filter>"#, SQUARE);
     assert!(matches!(filter_layer(&i).children[0], Element::Rect(_)));
 }
+
+fn rotation(t: &Text) -> Option<f64> {
+    match &t.transform {
+        Some(Transform::Rotate { angle, .. }) => Some(*angle),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_rotate_list_turns_each_character_about_its_own_origin() {
+    let i = imp(&doc(r#"<text x="10" y="50" font-size="20" rotate="30 60">ABC</text>"#));
+    assert!(i.warnings.is_empty(), "{:?}", i.warnings);
+    let t = texts(&i);
+    // The last angle of a short list carries on to the characters left.
+    assert_eq!(t.iter().map(|t| t.content.as_str()).collect::<Vec<_>>(), ["A", "B", "C"]);
+    assert_eq!(t.iter().map(|t| rotation(t)).collect::<Vec<_>>(), [Some(30.0), Some(60.0), Some(60.0)]);
+    match &t[1].transform {
+        Some(Transform::Rotate { cx, cy, .. }) => assert_eq!((*cx, *cy), (Some(t[1].x), Some(t[1].y))),
+        other => panic!("expected a rotation, got {other:?}"),
+    }
+    assert!(t[0].x < t[1].x && t[1].x < t[2].x);
+}
+
+#[test]
+fn a_rotate_on_a_span_reaches_only_its_characters_and_an_unusable_one_is_ignored() {
+    let i = imp(&doc(r#"<text x="10" y="50" font-size="20">A<tspan rotate="45">BC</tspan>D</text>"#));
+    let t = texts(&i);
+    assert_eq!(t.iter().map(|t| t.content.as_str()).collect::<Vec<_>>(), ["A", "B", "C", "D"]);
+    assert_eq!(t.iter().map(|t| rotation(t)).collect::<Vec<_>>(), [None, Some(45.0), Some(45.0), None]);
+    let bad = imp(&doc(r#"<text x="10" y="50" font-size="20" rotate="5mm">Text</text>"#));
+    let t = texts(&bad);
+    assert_eq!(t.len(), 1);
+    assert_eq!(rotation(t[0]), None);
+}
+
+#[test]
+fn an_x_list_puts_each_character_at_its_own_position() {
+    let i = imp(&doc(r#"<text y="50" x="10 40 70" font-size="20">ABCD</text>"#));
+    let t = texts(&i);
+    // The values run out after the third character, which the last one carries on.
+    assert_eq!(t.iter().map(|t| (t.content.as_str(), t.x)).collect::<Vec<_>>()[..2], [("A", 10.0), ("B", 40.0)]);
+    assert_eq!(t[2].x, 70.0);
+    assert_eq!(t[2].content, "CD");
+}
+
+#[test]
+fn a_dy_list_moves_the_baseline_from_that_character_on() {
+    let i = imp(&doc(r#"<text x="10" y="50" dy="0 5 5" font-size="20">ABC</text>"#));
+    let t = texts(&i);
+    assert_eq!(t.iter().map(|t| t.y).collect::<Vec<_>>(), [50.0, 55.0, 60.0]);
+    assert!(t[0].x < t[1].x && t[1].x < t[2].x);
+}
+
+#[test]
+fn neighbouring_characters_keep_their_pair_kerning() {
+    let plain = width("AV", 40.0, false);
+    let i = imp(&doc(r#"<text x="10" y="50" dy="0 3" font-size="40">AV</text>"#));
+    let t = texts(&i);
+    let a_alone = width("A", 40.0, false);
+    assert!(plain < a_alone + width("V", 40.0, false) - 0.5, "the test pair must kern");
+    assert!((t[1].x - (10.0 + plain - width("V", 40.0, false))).abs() < 1e-9, "{} vs {}", t[1].x, 10.0 + plain - width("V", 40.0, false));
+}
+
+#[test]
+fn a_negative_dx_moves_the_left_edge_of_the_text_back_to_the_start() {
+    let i = imp(&doc(r#"<text x="100" y="60" dx="0 -60" font-size="32">ABC</text>"#));
+    let t = texts(&i);
+    // B starts before A, so the text shifts right until B sits at x.
+    assert_eq!(t[1].content, "BC");
+    assert!((t[1].x - 100.0).abs() < 1e-9, "{}", t[1].x);
+    assert!(t[0].x > 100.0);
+}
+
+#[test]
+fn white_space_is_collapsed_across_spans_before_characters_are_counted() {
+    let i = imp(&doc("<text y=\"5\" x=\"10 20 30\" font-size=\"10\">\n  A <tspan>B</tspan> C\n</text>"));
+    let t = texts(&i);
+    // "A B C": A at 10, the space at 20 (nothing to draw), B at 30 and the rest follows B.
+    assert_eq!(t.iter().map(|t| (t.content.as_str(), t.x)).collect::<Vec<_>>(), [("A", 10.0), ("B C", 30.0)]);
+}

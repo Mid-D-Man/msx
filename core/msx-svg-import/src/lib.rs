@@ -336,6 +336,8 @@ struct Piece {
     /// How far the characters sit above their baseline (`baseline-shift`), in
     /// the direction the glyphs point up.
     rise: f64,
+    /// Rotation of the character about its own origin, in degrees (`rotate`).
+    rot: f64,
 }
 
 /// Pieces laid out from one anchor: the start of the `text`, or a `tspan` with
@@ -369,6 +371,30 @@ struct Pen {
     rise: f64,
     /// The `baseline-shift` of the enclosing span alone, for `inherit`.
     own_rise: f64,
+    /// Per-character values, when the text has lists on it.
+    lists: Option<Lists>,
+}
+
+/// A character position resolved from the `x`, `y`, `dx` and `dy` lists.
+#[derive(Clone, Copy, Default)]
+struct CharPos {
+    x: Option<f64>,
+    y: Option<f64>,
+    dx: Option<f64>,
+    dy: Option<f64>,
+}
+
+/// Per-character values of a `text` that has a list on `x`, `y`, `dx`, `dy` or
+/// `rotate`, indexed by the characters of its normalized text in order.
+struct Lists {
+    /// The text of each text node, white space already collapsed.
+    texts: HashMap<roxmltree::NodeId, String>,
+    pos: Vec<CharPos>,
+    rot: Vec<f64>,
+    /// The last angle a `rotate` list gave, for the characters it does not reach.
+    rot_last: f64,
+    /// Index of the next character.
+    idx: usize,
 }
 
 /// How an element composites against what is already drawn.
@@ -2040,21 +2066,82 @@ impl<'a, 'i> Importer<'a, 'i> {
         parse_length(first).map(|l| l.to_px(font_size, base))
     }
 
+    /// Reads the lists of a `text` that has any of `x`, `y`, `dx`, `dy` with
+    /// several values or a `rotate`, or `None` when the text is plain, or has a
+    /// `textPath` or a `tref`, which keep the span by span placement.
+    fn char_lists(&self, text: Node) -> Option<Lists> {
+        let mut raws = Vec::new();
+        let mut ids = Vec::new();
+        let mut wants = false;
+        for n in text.descendants() {
+            if n.is_text() {
+                ids.push(n.id());
+                raws.push(n.text().unwrap_or("").to_string());
+            } else if n.is_element() {
+                if n.id() != text.id() && n.tag_name().name() != "tspan" {
+                    return None;
+                }
+                wants |= n.has_attribute("rotate") || ["x", "y", "dx", "dy"].iter().any(|a| n.attribute(*a).is_some_and(|v| v.split(|c: char| c == ',' || c.is_whitespace()).filter(|t| !t.is_empty()).count() > 1));
+            }
+        }
+        if !wants {
+            return None;
+        }
+        let texts: HashMap<_, _> = ids.into_iter().zip(collapse_texts(raws)).collect();
+        let total = texts.values().map(|t| t.chars().count()).sum();
+        Some(Lists { texts, pos: vec![CharPos::default(); total], rot: vec![0.0; total], rot_last: 0.0, idx: 0 })
+    }
+
+    /// Writes the lists of one `text` or `tspan` into the characters it covers,
+    /// starting at the next character. A span inside overwrites its own part.
+    fn enter_lists(&self, node: Node, font_size: f64, lists: &mut Lists) {
+        let covered: usize = node.descendants().filter(|d| d.is_text()).map(|d| lists.texts.get(&d.id()).map_or(0, |t| t.chars().count())).sum();
+        let at = lists.idx;
+        let (vw, vh) = self.vp;
+        for (name, base) in [("x", vw), ("y", vh), ("dx", vw), ("dy", vh)] {
+            let Some(values) = length_list(node, name, font_size, base) else { continue };
+            for (i, v) in values.into_iter().take(covered).enumerate() {
+                if let Some(slot) = lists.pos.get_mut(at + i) {
+                    match name {
+                        "x" => slot.x = Some(v),
+                        "y" => slot.y = Some(v),
+                        "dx" => slot.dx = Some(v),
+                        _ => slot.dy = Some(v),
+                    }
+                }
+            }
+        }
+        // An unusable `rotate` is ignored whole.
+        let Some(angles) = node.attribute("rotate").and_then(strict_numbers) else { return };
+        for i in 0..covered {
+            let angle = angles.get(i).copied().unwrap_or(lists.rot_last);
+            lists.rot_last = angle;
+            if let Some(slot) = lists.rot.get_mut(at + i) {
+                *slot = angle;
+            }
+        }
+    }
+
     fn collect_chunks(&mut self, node: Node<'a, 'i>, inh: &Inh, pen: &mut Pen, chunks: &mut Vec<Chunk>) {
         for child in node.children() {
             if child.is_text() {
+                if pen.lists.is_some() {
+                    push_chars(child, inh, pen, chunks);
+                    continue;
+                }
                 if let Some(start) = pen.start.take() {
                     chunks.push(Chunk { start, pieces: Vec::new(), path: pen.path.clone(), after_path: std::mem::take(&mut pen.after_path) });
                 }
                 if let Some(chunk) = chunks.last_mut() {
                     let text = child.text().unwrap_or("").to_string();
-                    chunk.pieces.push(Piece { text, inh: inh.clone(), cross: pen.cross, shift: std::mem::take(&mut pen.shift), rise: pen.rise });
+                    chunk.pieces.push(Piece { text, inh: inh.clone(), cross: pen.cross, shift: std::mem::take(&mut pen.shift), rise: pen.rise, rot: 0.0 });
                 }
             } else if child.is_element() && !is_foreign(&child) {
                 match child.tag_name().name() {
                     "tspan" => {
                         let props = self.props_for(child);
                         if props.get("display").is_some_and(|v| v.trim() == "none") {
+                            skip_chars(child, pen);
                             continue;
                         }
                         let mut cinh = inh.clone();
@@ -2063,35 +2150,42 @@ impl<'a, 'i> Importer<'a, 'i> {
                         cinh.writing_mode = inh.writing_mode;
                         self.align(child, &mut cinh);
                         if cinh.hidden {
+                            skip_chars(child, pen);
                             continue;
                         }
                         let fs = cinh.font_size;
-                        let on_path = pen.path.is_some();
-                        let (along_axis, cross_axis, d_along, d_cross) = if pen.vertical { ("y", "x", "dy", "dx") } else { ("x", "y", "dx", "dy") };
-                        let (a_base, c_base) = if pen.vertical { (self.vp.1, self.vp.0) } else { (self.vp.0, self.vp.1) };
-                        // On a path `x` is a distance from the path start, and `y` is not used.
-                        let along = self.first_coord(child, along_axis, fs, a_base).map(|a| a - pen.path.as_ref().map_or(0.0, |p| p.start_offset));
-                        let cross = if on_path { None } else { self.first_coord(child, cross_axis, fs, c_base) };
-                        let d_along = self.first_coord(child, d_along, fs, a_base).unwrap_or(0.0);
-                        let d_cross = self.first_coord(child, d_cross, fs, c_base).unwrap_or(0.0);
-                        if along.is_none() && cross.is_none() {
-                            pen.shift += d_along;
-                        } else {
-                            if let Some(c) = cross {
-                                pen.cross = c;
-                            }
-                            match along {
-                                Some(a) => {
-                                    pen.shift = 0.0;
-                                    pen.start = Some(Some(a + d_along));
-                                }
-                                None => {
-                                    pen.start = Some(None);
-                                    pen.shift += d_along;
-                                }
-                            }
+                        if let Some(lists) = pen.lists.as_mut() {
+                            self.enter_lists(child, fs, lists);
                         }
-                        pen.cross += d_cross;
+                        // With lists the positions come one character at a time.
+                        if pen.lists.is_none() {
+                            let on_path = pen.path.is_some();
+                            let (along_axis, cross_axis, d_along, d_cross) = if pen.vertical { ("y", "x", "dy", "dx") } else { ("x", "y", "dx", "dy") };
+                            let (a_base, c_base) = if pen.vertical { (self.vp.1, self.vp.0) } else { (self.vp.0, self.vp.1) };
+                            // On a path `x` is a distance from the path start, and `y` is not used.
+                            let along = self.first_coord(child, along_axis, fs, a_base).map(|a| a - pen.path.as_ref().map_or(0.0, |p| p.start_offset));
+                            let cross = if on_path { None } else { self.first_coord(child, cross_axis, fs, c_base) };
+                            let d_along = self.first_coord(child, d_along, fs, a_base).unwrap_or(0.0);
+                            let d_cross = self.first_coord(child, d_cross, fs, c_base).unwrap_or(0.0);
+                            if along.is_none() && cross.is_none() {
+                                pen.shift += d_along;
+                            } else {
+                                if let Some(c) = cross {
+                                    pen.cross = c;
+                                }
+                                match along {
+                                    Some(a) => {
+                                        pen.shift = 0.0;
+                                        pen.start = Some(Some(a + d_along));
+                                    }
+                                    None => {
+                                        pen.start = Some(None);
+                                        pen.shift += d_along;
+                                    }
+                                }
+                            }
+                            pen.cross += d_cross;
+                        }
                         let saved = (pen.rise, pen.own_rise);
                         let own = Self::baseline_rise(&props, cinh.font_size, pen.own_rise);
                         (pen.rise, pen.own_rise) = (pen.rise + own, own);
@@ -2202,6 +2296,34 @@ impl<'a, 'i> Importer<'a, 'i> {
         msx_text::advance_width(&Text { x: 0.0, y: 0.0, content: content.to_string(), id: None, transform: None, style, path: None })
     }
 
+    /// Advances of the pieces of a chunk placed character by character. A run
+    /// of pieces in one font is measured as a single text: a piece starts where
+    /// the run up to it ends, less its own width, so the pair kerning between
+    /// neighbours stays in the advance of the first of the pair.
+    fn run_widths(pieces: &[Piece]) -> Vec<f64> {
+        let key = |i: &Inh| (i.font_size, i.font_weight.clone(), i.font_style, i.letter_spacing, i.word_spacing);
+        let mut widths = vec![0.0; pieces.len()];
+        let mut from = 0;
+        while from < pieces.len() {
+            let k = key(&pieces[from].inh);
+            let mut to = from;
+            while to < pieces.len() && key(&pieces[to].inh) == k {
+                to += 1;
+            }
+            let mut run = String::new();
+            let mut starts = Vec::with_capacity(to - from);
+            for p in &pieces[from..to] {
+                run.push_str(&p.text);
+                starts.push(Self::piece_width(&run, &p.inh) - Self::piece_width(&p.text, &p.inh));
+            }
+            for i in from..to {
+                widths[i] = if i + 1 < to { starts[i + 1 - from] - starts[i - from] } else { Self::piece_width(&pieces[i].text, &pieces[i].inh) };
+            }
+            from = to;
+        }
+        widths
+    }
+
     fn walk_text(&mut self, node: Node<'a, 'i>, parent: &Inh, out: &mut Vec<Element>, expanded: bool) {
         let Some((mut inh, props)) = self.begin(node, parent) else { return };
         if inh.hidden {
@@ -2210,13 +2332,25 @@ impl<'a, 'i> Importer<'a, 'i> {
         self.align(node, &mut inh);
         let (fs, vp) = (inh.font_size, self.vp);
         let vertical = inh.writing_mode == Some(WritingMode::Vertical);
-        let x = self.first_coord(node, "x", fs, vp.0).unwrap_or(0.0) + self.first_coord(node, "dx", fs, vp.0).unwrap_or(0.0);
-        let y = self.first_coord(node, "y", fs, vp.1).unwrap_or(0.0) + self.first_coord(node, "dy", fs, vp.1).unwrap_or(0.0);
+        let mut lists = self.char_lists(node);
+        if let Some(l) = lists.as_mut() {
+            self.enter_lists(node, fs, l);
+        }
+        // With lists the first character carries the start position.
+        let (x, y) = if lists.is_some() {
+            (0.0, 0.0)
+        } else {
+            (
+                self.first_coord(node, "x", fs, vp.0).unwrap_or(0.0) + self.first_coord(node, "dx", fs, vp.0).unwrap_or(0.0),
+                self.first_coord(node, "y", fs, vp.1).unwrap_or(0.0) + self.first_coord(node, "dy", fs, vp.1).unwrap_or(0.0),
+            )
+        };
         let (along, cross) = if vertical { (y, x) } else { (x, y) };
 
         let mut chunks = Vec::new();
-        let mut pen = Pen { vertical, cross, shift: 0.0, start: Some(Some(along)), text_along: along, path: None, after_path: false, rise: 0.0, own_rise: 0.0 };
+        let mut pen = Pen { vertical, cross, shift: 0.0, start: Some(Some(along)), text_along: along, path: None, after_path: false, rise: 0.0, own_rise: 0.0, lists };
         self.collect_chunks(node, &inh, &mut pen, &mut chunks);
+        let per_char = pen.lists.is_some();
 
         let transform = self.node_transform(node);
         let mut first = true;
@@ -2224,7 +2358,10 @@ impl<'a, 'i> Importer<'a, 'i> {
         // Where the text on the last `textPath` ended, for the chunk after it.
         let mut path_end: Option<(f64, f64)> = None;
         for mut chunk in chunks {
-            collapse_white_space(&mut chunk);
+            // Text with lists was collapsed as a whole before its characters were placed.
+            if !per_char {
+                collapse_white_space(&mut chunk);
+            }
             merge_pieces(&mut chunk);
             let mut start = chunk.start.unwrap_or(pen_end);
             if chunk.after_path {
@@ -2236,21 +2373,35 @@ impl<'a, 'i> Importer<'a, 'i> {
                     }
                 }
             }
-            let widths: Vec<f64> = chunk.pieces.iter().map(|p| Self::piece_width(&p.text, &p.inh)).collect();
+            let widths: Vec<f64> = if per_char { Self::run_widths(&chunk.pieces) } else { chunk.pieces.iter().map(|p| Self::piece_width(&p.text, &p.inh)).collect() };
             let total: f64 = chunk.pieces.iter().zip(&widths).map(|(p, w)| p.shift + w).sum();
             let anchor = chunk.pieces.first().and_then(|p| p.inh.text_anchor).unwrap_or(TextAnchor::Start);
-            let shift = match anchor {
-                TextAnchor::Start => 0.0,
-                TextAnchor::Middle => -total / 2.0,
-                TextAnchor::End => -total,
-            };
+            // The text is anchored by the extent of its characters: a negative
+            // shift can put one before the start, and the left edge goes back to it.
+            let (mut left, mut right, mut advance, mut moved) = (f64::INFINITY, f64::NEG_INFINITY, 0.0, 0.0);
+            for (p, w) in chunk.pieces.iter().zip(&widths) {
+                moved += p.shift;
+                let (a, b) = (advance + moved, advance + moved + w);
+                left = left.min(a).min(b);
+                right = right.max(a).max(b);
+                advance += w;
+            }
+            let first_shift = chunk.pieces.first().map_or(0.0, |p| p.shift);
+            let extent = if left.is_finite() { right - left } else { 0.0 };
+            let back = if left.is_finite() { first_shift - left } else { 0.0 };
+            let shift = back
+                + match anchor {
+                    TextAnchor::Start => 0.0,
+                    TextAnchor::Middle => -extent / 2.0,
+                    TextAnchor::End => -extent,
+                };
             pen_end = start + shift + total;
             if let (Some(path), false) = (&chunk.path, chunk.pieces.is_empty()) {
                 path_end = msx_text::path_point_at(&path.commands, path.start_offset + pen_end);
             }
             // One piece keeps its anchor. Several are placed one after another,
             // each anchored at its start.
-            let several = chunk.pieces.len() > 1;
+            let several = chunk.pieces.len() > 1 || per_char;
             let mut offset = 0.0;
             for (piece, width) in chunk.pieces.iter().zip(&widths) {
                 offset += piece.shift;
@@ -2273,11 +2424,106 @@ impl<'a, 'i> Importer<'a, 'i> {
                 let style = self.leaf_style(&pinh, &props, bbox, Kind::Text);
                 let id = if first && !expanded { node.attribute("id").map(String::from) } else { None };
                 first = false;
-                let element = Element::Text(Text { x: px, y: py, content, id, transform: transform.clone(), style, path: chunk.path.clone() });
+                // A turned character pivots on its own origin, inside the text transform.
+                let turn = (piece.rot != 0.0).then_some(Transform::Rotate { angle: piece.rot, cx: Some(px), cy: Some(py) });
+                let placed = if turn.is_some() { compose(vec![transform.clone(), turn]) } else { transform.clone() };
+                let element = Element::Text(Text { x: px, y: py, content, id, transform: placed, style, path: chunk.path.clone() });
                 self.push_leaf(element, Vec::new(), &pinh, comp, out);
             }
         }
     }
+}
+
+/// Places the characters of a text node one by one, each with its own position
+/// and angle from the lists. A character with an absolute `x` or `y` starts a
+/// new chunk, and one with a `dx` or `dy` moves the pen from there on.
+fn push_chars(node: Node, inh: &Inh, pen: &mut Pen, chunks: &mut Vec<Chunk>) {
+    let Some(lists) = pen.lists.as_mut() else { return };
+    let text = lists.texts.get(&node.id()).cloned().unwrap_or_default();
+    for c in text.chars() {
+        let pos = lists.pos.get(lists.idx).copied().unwrap_or_default();
+        let rot = lists.rot.get(lists.idx).copied().unwrap_or(0.0);
+        lists.idx += 1;
+        let (abs_along, abs_cross, d_along, d_cross) = if pen.vertical { (pos.y, pos.x, pos.dy, pos.dx) } else { (pos.x, pos.y, pos.dx, pos.dy) };
+        let (d_along, d_cross) = (d_along.unwrap_or(0.0), d_cross.unwrap_or(0.0));
+        if abs_along.is_none() && abs_cross.is_none() {
+            pen.shift += d_along;
+        } else {
+            if let Some(v) = abs_cross {
+                pen.cross = v;
+            }
+            match abs_along {
+                Some(a) => {
+                    pen.shift = 0.0;
+                    pen.start = Some(Some(a + d_along));
+                }
+                None => {
+                    pen.start = Some(None);
+                    pen.shift += d_along;
+                }
+            }
+        }
+        pen.cross += d_cross;
+        if let Some(start) = pen.start.take() {
+            chunks.push(Chunk { start, pieces: Vec::new(), path: None, after_path: false });
+        }
+        if let Some(chunk) = chunks.last_mut() {
+            chunk.pieces.push(Piece { text: c.to_string(), inh: inh.clone(), cross: pen.cross, shift: std::mem::take(&mut pen.shift), rise: pen.rise, rot });
+        }
+    }
+}
+
+/// Steps over the characters of a span that is not drawn.
+fn skip_chars(node: Node, pen: &mut Pen) {
+    if let Some(lists) = pen.lists.as_mut() {
+        let covered: usize = node.descendants().filter(|d| d.is_text()).map(|d| lists.texts.get(&d.id()).map_or(0, |t| t.chars().count())).sum();
+        lists.idx += covered;
+    }
+}
+
+/// Collapses white space over a run of text nodes as one text: runs become one
+/// space, and the space at the start and at the end of the whole run goes.
+fn collapse_texts(raws: Vec<String>) -> Vec<String> {
+    let mut after_space = true;
+    let mut out: Vec<String> = raws
+        .into_iter()
+        .map(|raw| {
+            let mut s = String::with_capacity(raw.len());
+            for c in raw.chars() {
+                if c.is_whitespace() {
+                    if !after_space {
+                        s.push(' ');
+                        after_space = true;
+                    }
+                } else {
+                    s.push(c);
+                    after_space = false;
+                }
+            }
+            s
+        })
+        .collect();
+    if let Some(last) = out.iter_mut().rev().find(|t| !t.is_empty()) {
+        if last.ends_with(' ') {
+            last.pop();
+        }
+    }
+    out
+}
+
+/// A list of lengths in user units, or `None` when the attribute is missing or
+/// any entry is not a length.
+fn length_list(node: Node, name: &str, font_size: f64, percent_of: f64) -> Option<Vec<f64>> {
+    node.attribute(name)?
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|t| !t.is_empty())
+        .map(|t| parse_length(t).map(|l| l.to_px(font_size, percent_of)))
+        .collect()
+}
+
+/// A list of plain numbers, or `None` when any entry is not one.
+fn strict_numbers(raw: &str) -> Option<Vec<f64>> {
+    raw.split(|c: char| c == ',' || c.is_whitespace()).filter(|t| !t.is_empty()).map(|t| t.parse::<f64>().ok()).collect()
 }
 
 /// Collapses runs of white space across the pieces of a chunk and drops the
@@ -2324,7 +2570,7 @@ fn merge_pieces(chunk: &mut Chunk) {
     let mut merged: Vec<Piece> = Vec::with_capacity(chunk.pieces.len());
     for p in chunk.pieces.drain(..) {
         match merged.last_mut() {
-            Some(last) if p.shift == 0.0 && last.cross == p.cross && last.rise == p.rise && same_text_style(&last.inh, &p.inh) => last.text.push_str(&p.text),
+            Some(last) if p.shift == 0.0 && last.cross == p.cross && last.rise == p.rise && last.rot == 0.0 && p.rot == 0.0 && same_text_style(&last.inh, &p.inh) => last.text.push_str(&p.text),
             _ => merged.push(p),
         }
     }
