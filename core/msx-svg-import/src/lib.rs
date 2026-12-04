@@ -338,6 +338,10 @@ struct Piece {
     rise: f64,
     /// Rotation of the character about its own origin, in degrees (`rotate`).
     rot: f64,
+    /// The element the characters sit in directly, and its `textLength`: the
+    /// target length, and whether the glyphs scale (`spacingAndGlyphs`).
+    span: u32,
+    fit: Option<(f64, bool)>,
 }
 
 /// Pieces laid out from one anchor: the start of the `text`, or a `tspan` with
@@ -2066,6 +2070,14 @@ impl<'a, 'i> Importer<'a, 'i> {
         parse_length(first).map(|l| l.to_px(font_size, base))
     }
 
+    /// The `textLength` of an element, which is not inherited, as a length in
+    /// user units and whether `lengthAdjust` scales the glyphs. A negative or
+    /// unreadable length is ignored.
+    fn text_fit(&self, el: Node, font_size: f64) -> Option<(f64, bool)> {
+        let len = parse_length(el.attribute("textLength")?)?.to_px(font_size, diagonal(self.vp));
+        (len >= 0.0).then(|| (len, el.attribute("lengthAdjust") == Some("spacingAndGlyphs")))
+    }
+
     /// Reads the lists of a `text` that has any of `x`, `y`, `dx`, `dy` with
     /// several values or a `rotate`, or `None` when the text is plain, or has a
     /// `textPath` or a `tref`, which keep the span by span placement.
@@ -2126,7 +2138,8 @@ impl<'a, 'i> Importer<'a, 'i> {
         for child in node.children() {
             if child.is_text() {
                 if pen.lists.is_some() {
-                    push_chars(child, inh, pen, chunks);
+                    let fit = self.text_fit(node, inh.font_size);
+                    push_chars(child, inh, pen, chunks, node.id().get(), fit);
                     continue;
                 }
                 if let Some(start) = pen.start.take() {
@@ -2134,7 +2147,7 @@ impl<'a, 'i> Importer<'a, 'i> {
                 }
                 if let Some(chunk) = chunks.last_mut() {
                     let text = child.text().unwrap_or("").to_string();
-                    chunk.pieces.push(Piece { text, inh: inh.clone(), cross: pen.cross, shift: std::mem::take(&mut pen.shift), rise: pen.rise, rot: 0.0 });
+                    chunk.pieces.push(Piece { text, inh: inh.clone(), cross: pen.cross, shift: std::mem::take(&mut pen.shift), rise: pen.rise, rot: 0.0, span: node.id().get(), fit: self.text_fit(node, inh.font_size) });
                 }
             } else if child.is_element() && !is_foreign(&child) {
                 match child.tag_name().name() {
@@ -2296,6 +2309,51 @@ impl<'a, 'i> Importer<'a, 'i> {
         msx_text::advance_width(&Text { x: 0.0, y: 0.0, content: content.to_string(), id: None, transform: None, style, path: None })
     }
 
+    /// Stretches the spans of a chunk that have a `textLength`. `spacing` swaps
+    /// their letter and word spacing for the extra advance each character gets,
+    /// and returns nothing to scale. `spacingAndGlyphs` returns the factor to
+    /// scale the glyphs of each piece by.
+    fn fit_spans(pieces: &mut [Piece]) -> Vec<Option<f64>> {
+        let mut scale = vec![None; pieces.len()];
+        let mut from = 0;
+        while from < pieces.len() {
+            let Some((target, glyphs)) = pieces[from].fit else {
+                from += 1;
+                continue;
+            };
+            let span = pieces[from].span;
+            let mut to = from;
+            while to < pieces.len() && pieces[to].span == span && pieces[to].fit.is_some() {
+                to += 1;
+            }
+            // The natural width leaves out the letter and word spacing.
+            let natural: f64 = pieces[from..to]
+                .iter()
+                .map(|p| {
+                    let mut plain = p.inh.clone();
+                    plain.letter_spacing = 0.0;
+                    plain.word_spacing = 0.0;
+                    Self::piece_width(&p.text, &plain)
+                })
+                .sum();
+            let count: usize = pieces[from..to].iter().map(|p| p.text.chars().count()).sum();
+            if glyphs {
+                let factor = target / natural;
+                if natural > 0.0 && factor >= 0.001 {
+                    scale[from..to].fill(Some(factor));
+                }
+            } else if count > 0 {
+                let extra = if count > 1 { (target - natural) / (count - 1) as f64 } else { 0.0 };
+                for p in &mut pieces[from..to] {
+                    p.inh.letter_spacing = extra;
+                    p.inh.word_spacing = 0.0;
+                }
+            }
+            from = to;
+        }
+        scale
+    }
+
     /// Advances of the pieces of a chunk placed character by character. A run
     /// of pieces in one font is measured as a single text: a piece starts where
     /// the run up to it ends, less its own width, so the pair kerning between
@@ -2373,6 +2431,7 @@ impl<'a, 'i> Importer<'a, 'i> {
                     }
                 }
             }
+            let glyph_scale = if chunk.path.is_none() && !vertical { Self::fit_spans(&mut chunk.pieces) } else { vec![None; chunk.pieces.len()] };
             let widths: Vec<f64> = if per_char { Self::run_widths(&chunk.pieces) } else { chunk.pieces.iter().map(|p| Self::piece_width(&p.text, &p.inh)).collect() };
             let total: f64 = chunk.pieces.iter().zip(&widths).map(|(p, w)| p.shift + w).sum();
             let anchor = chunk.pieces.first().and_then(|p| p.inh.text_anchor).unwrap_or(TextAnchor::Start);
@@ -2403,7 +2462,7 @@ impl<'a, 'i> Importer<'a, 'i> {
             // each anchored at its start.
             let several = chunk.pieces.len() > 1 || per_char;
             let mut offset = 0.0;
-            for (piece, width) in chunk.pieces.iter().zip(&widths) {
+            for (index, (piece, width)) in chunk.pieces.iter().zip(&widths).enumerate() {
                 offset += piece.shift;
                 let lead = piece.text.len() - piece.text.trim_start().len();
                 let lead_width = if lead > 0 { Self::piece_width(&piece.text[..lead], &piece.inh) } else { 0.0 };
@@ -2426,7 +2485,13 @@ impl<'a, 'i> Importer<'a, 'i> {
                 first = false;
                 // A turned character pivots on its own origin, inside the text transform.
                 let turn = (piece.rot != 0.0).then_some(Transform::Rotate { angle: piece.rot, cx: Some(px), cy: Some(py) });
-                let placed = if turn.is_some() { compose(vec![transform.clone(), turn]) } else { transform.clone() };
+                // Glyphs stretched by `textLength` scale about the start of the chunk.
+                let mut parts = vec![transform.clone()];
+                if let Some(f) = glyph_scale[index] {
+                    parts.extend([translate(start, 0.0), Some(Transform::Scale { x: f, y: 1.0 }), translate(-start, 0.0)]);
+                }
+                parts.push(turn);
+                let placed = compose(parts);
                 let element = Element::Text(Text { x: px, y: py, content, id, transform: placed, style, path: chunk.path.clone() });
                 self.push_leaf(element, Vec::new(), &pinh, comp, out);
             }
@@ -2437,7 +2502,7 @@ impl<'a, 'i> Importer<'a, 'i> {
 /// Places the characters of a text node one by one, each with its own position
 /// and angle from the lists. A character with an absolute `x` or `y` starts a
 /// new chunk, and one with a `dx` or `dy` moves the pen from there on.
-fn push_chars(node: Node, inh: &Inh, pen: &mut Pen, chunks: &mut Vec<Chunk>) {
+fn push_chars(node: Node, inh: &Inh, pen: &mut Pen, chunks: &mut Vec<Chunk>, span: u32, fit: Option<(f64, bool)>) {
     let Some(lists) = pen.lists.as_mut() else { return };
     let text = lists.texts.get(&node.id()).cloned().unwrap_or_default();
     for c in text.chars() {
@@ -2468,7 +2533,7 @@ fn push_chars(node: Node, inh: &Inh, pen: &mut Pen, chunks: &mut Vec<Chunk>) {
             chunks.push(Chunk { start, pieces: Vec::new(), path: None, after_path: false });
         }
         if let Some(chunk) = chunks.last_mut() {
-            chunk.pieces.push(Piece { text: c.to_string(), inh: inh.clone(), cross: pen.cross, shift: std::mem::take(&mut pen.shift), rise: pen.rise, rot });
+            chunk.pieces.push(Piece { text: c.to_string(), inh: inh.clone(), cross: pen.cross, shift: std::mem::take(&mut pen.shift), rise: pen.rise, rot, span, fit });
         }
     }
 }
@@ -2570,7 +2635,7 @@ fn merge_pieces(chunk: &mut Chunk) {
     let mut merged: Vec<Piece> = Vec::with_capacity(chunk.pieces.len());
     for p in chunk.pieces.drain(..) {
         match merged.last_mut() {
-            Some(last) if p.shift == 0.0 && last.cross == p.cross && last.rise == p.rise && last.rot == 0.0 && p.rot == 0.0 && same_text_style(&last.inh, &p.inh) => last.text.push_str(&p.text),
+            Some(last) if p.shift == 0.0 && last.cross == p.cross && last.rise == p.rise && last.rot == 0.0 && p.rot == 0.0 && last.fit == p.fit && (p.fit.is_none() || last.span == p.span) && same_text_style(&last.inh, &p.inh) => last.text.push_str(&p.text),
             _ => merged.push(p),
         }
     }

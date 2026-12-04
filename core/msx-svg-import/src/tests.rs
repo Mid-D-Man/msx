@@ -5126,3 +5126,60 @@ fn white_space_is_collapsed_across_spans_before_characters_are_counted() {
     // "A B C": A at 10, the space at 20 (nothing to draw), B at 30 and the rest follows B.
     assert_eq!(t.iter().map(|t| (t.content.as_str(), t.x)).collect::<Vec<_>>(), [("A", 10.0), ("B C", 30.0)]);
 }
+
+#[test]
+fn a_text_length_spreads_the_extra_space_over_the_gaps_between_characters() {
+    let i = imp(&doc(r#"<text x="10" y="50" font-size="20" textLength="100">ABC</text>"#));
+    let t = texts(&i);
+    assert_eq!(t.len(), 1);
+    let want = (100.0 - width("ABC", 20.0, false)) / 2.0;
+    let got = t[0].style.letter_spacing.expect("letter spacing");
+    assert!((got - want).abs() < 1e-9, "{got} vs {want}");
+}
+
+#[test]
+fn a_text_length_replaces_the_letter_spacing_of_the_span() {
+    let i = imp(&doc(r#"<text x="10" y="50" font-size="20" letter-spacing="9" textLength="100">AB</text>"#));
+    let want = 100.0 - width("AB", 20.0, false);
+    let got = texts(&i)[0].style.letter_spacing.expect("letter spacing");
+    assert!((got - want).abs() < 1e-9, "{got} vs {want}");
+}
+
+#[test]
+fn spacing_and_glyphs_scales_the_glyphs_about_the_start_of_the_text() {
+    let i = imp(&doc(r#"<text x="10" y="50" font-size="20" textLength="100" lengthAdjust="spacingAndGlyphs">AB</text>"#));
+    let t = texts(&i);
+    assert_eq!(t[0].style.letter_spacing, None);
+    let factor = 100.0 / width("AB", 20.0, false);
+    match &t[0].transform {
+        Some(Transform::Multiple(v)) => {
+            assert_eq!(v.len(), 3);
+            assert!(matches!(v[0], Transform::Translate { x, .. } if x == 10.0));
+            assert!(matches!(v[1], Transform::Scale { x, y } if (x - factor).abs() < 1e-9 && y == 1.0));
+            assert!(matches!(v[2], Transform::Translate { x, .. } if x == -10.0));
+        }
+        other => panic!("expected a chain, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_negative_text_length_and_one_on_a_group_are_ignored() {
+    let i = imp(&doc(r#"<text x="10" y="50" font-size="20" textLength="-5">AB</text><g textLength="100"><text x="10" y="80" font-size="20">AB</text></g>"#));
+    for t in texts(&i) {
+        assert_eq!(t.style.letter_spacing, None);
+        assert!(t.transform.is_none());
+    }
+}
+
+#[test]
+fn a_single_character_has_no_gap_to_spread_and_spans_with_their_own_length_stay_apart() {
+    let one = imp(&doc(r#"<text x="10" y="50" font-size="20" textLength="100">A</text>"#));
+    assert_eq!(texts(&one)[0].style.letter_spacing, None);
+    let two = imp(&doc(r#"<text x="10" y="50" font-size="20"><tspan textLength="60">AB</tspan><tspan textLength="90">CD</tspan></text>"#));
+    let t = texts(&two);
+    assert_eq!(t.len(), 2);
+    let a = t[0].style.letter_spacing.expect("first");
+    let b = t[1].style.letter_spacing.expect("second");
+    assert!((a - (60.0 - width("AB", 20.0, false))).abs() < 1e-9);
+    assert!((b - (90.0 - width("CD", 20.0, false))).abs() < 1e-9);
+}

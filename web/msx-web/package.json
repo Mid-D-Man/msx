@@ -1,0 +1,33 @@
+{
+  "name": "@midmanstudio/msx",
+  "version": "0.2.0",
+  "description": "MSX scenes in the browser: parse .msx, import SVG, draw to a canvas or as SVG, and play animation",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./element": "./src/element.js",
+    "./wasm": "./pkg/msx_wasm_bg.wasm"
+  },
+  "files": [
+    "src",
+    "pkg",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "sh ../../scripts/web/build.sh",
+    "test": "node --test"
+  },
+  "sideEffects": [
+    "./src/element.js"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mid-D-Man/msx.git"
+  }
+}

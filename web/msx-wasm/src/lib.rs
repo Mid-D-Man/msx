@@ -1,4 +1,8 @@
 // web/msx-wasm/src/lib.rs
+// ============================================================================
+// NOTICE: Full documentation, design decisions, and fix history for this file
+// live in docs/guide/browser.md, section "The wasm crate"
+// ============================================================================
 //! WASM bindings for the site playground (site/playground/). Every
 //! function here is a thin wrapper over the real `msx` facade crate's
 //! own `parse_scene`/`render`/`compile`/`decode` — the exact same code
@@ -7,26 +11,15 @@
 //! the playground than it would via the CLI, that's a real bug in one
 //! of them, not an expected difference between two separate engines.
 //!
-//! ## Verification status
-//! This crate depends on `msx`, which depends on `msx-parser`, which
-//! depends on `dixscript` — the same crate that has blocked EVERY local
-//! sandbox compilation attempt across this project's history (needs
-//! cargo's `edition2024` feature, stabilized around rustc 1.85; the
-//! sandbox floor here is 1.75, fixed via `apt-get install rustc cargo`
-//! on Ubuntu 24, with no network path to a newer toolchain). This crate
-//! could not be compiled — for `wasm32-unknown-unknown` or any other
-//! target — anywhere in this delivery's own verification. Every
-//! function signature and `wasm-bindgen` attribute usage below was
-//! written by direct analogy to `apps/msx-cli/src/main.rs`'s already-
-//! real, already-used calls into the same `msx` crate functions (see
-//! each function's own comment for the exact mirrored call), not
-//! guessed — but "same shape as already-proven-correct code" is
-//! necessarily weaker than an actual compile, and this needs real CI
-//! (with a `wasm32-unknown-unknown` target and `wasm-bindgen` installed)
-//! before it can be trusted the way the rest of this project's
-//! `..._if_a_gpu_adapter_is_available`-style tests are once CI has run
-//! them. Flagging this plainly rather than presenting it as more solid
-//! than it is.
+//! ## Verification
+//! The crate builds for `wasm32-unknown-unknown` and the module loads in Node,
+//! where the tests in `web/msx-web/test` drive `MsxScene`. The playground
+//! functions below are the older entry points and have no test of their own
+//! beyond the unit tests at the bottom of this file.
+
+mod handle;
+
+pub use handle::MsxScene;
 
 use std::cell::RefCell;
 

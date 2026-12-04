@@ -1,0 +1,69 @@
+<!doctype html>
+<!-- web/msx-web/demo/index.html: serve web/msx-web with any static server and open /demo/ -->
+<meta charset="utf-8">
+<title>msx-web demo</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 2rem; background: #101218; color: #e8e8ee; }
+  textarea { width: 100%; height: 12rem; font: 12px ui-monospace, monospace; background: #181b24; color: inherit; border: 1px solid #333; }
+  .row { display: flex; gap: 1.5rem; align-items: flex-start; flex-wrap: wrap; }
+  canvas, .svg { background: repeating-conic-gradient(#222 0% 25%, #2a2a2a 0% 50%) 50% / 16px 16px; max-width: 100%; }
+  #log { color: #f2a65a; white-space: pre-wrap; }
+</style>
+<h1>msx-web</h1>
+<p>Paste <code>.msx</code> source or an SVG document, or pick a file.</p>
+<input id="file" type="file" accept=".msx,.msxb,.svg">
+<textarea id="src" spellcheck="false"></textarea>
+<div class="row">
+  <div><h3>Canvas (CPU renderer)</h3><canvas id="canvas"></canvas></div>
+  <div><h3>SVG</h3><div id="svg" class="svg"></div></div>
+</div>
+<p id="log"></p>
+<script type="module">
+  import { initMsx, MsxScene, MsxPlayer } from '../src/index.js';
+
+  const src = document.getElementById('src');
+  const log = document.getElementById('log');
+  let players = [];
+  let scene = null;
+
+  src.value = `@CONFIG( version -> "1.0.0" )
+@DATA(
+  scene = { width = 240, height = 120, background = "#101218" }
+  elements::
+    { type = "circle", cx = 120, cy = 60, r = 40, style = { fill = #4a9eff, stroke = #ffffff, stroke_width = 3 } }
+)`;
+
+  function show(next) {
+    players.forEach((p) => p.dispose());
+    scene?.free();
+    scene = next;
+    log.textContent = scene.warnings.join('\n');
+    players = [
+      new MsxPlayer(scene, document.getElementById('canvas')),
+      new MsxPlayer(scene, document.getElementById('svg'), { renderer: 'svg' }),
+    ];
+  }
+
+  function run(text) {
+    try {
+      show(text.trimStart().startsWith('<') ? MsxScene.fromSvg(text) : MsxScene.fromSource(text));
+    } catch (error) {
+      log.textContent = String(error);
+    }
+  }
+
+  await initMsx();
+  run(src.value);
+  src.addEventListener('input', () => run(src.value));
+  document.getElementById('file').addEventListener('change', async (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (file.name.endsWith('.msxb')) {
+      try { show(MsxScene.fromBinary(bytes)); } catch (error) { log.textContent = String(error); }
+    } else {
+      src.value = new TextDecoder().decode(bytes);
+      run(src.value);
+    }
+  });
+</script>

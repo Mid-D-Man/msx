@@ -87,6 +87,8 @@ PAGES = [
      "The compiled layer: header, string pool, tags, compression and versioning."),
     ("reference", "cli", "Command line reference",
      "Every msx subcommand with its flags."),
+    ("reference", "browser", "Browser package",
+     "Using MSX in a web page: the wasm module, the npm package, canvas and SVG playback."),
     ("reference", "svg-parity", "SVG parity",
      "Which SVG features an import keeps, which are rewritten, and the order the remaining gaps close in."),
     ("reference", "format-spec", "Full specification",
