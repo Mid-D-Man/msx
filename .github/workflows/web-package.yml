@@ -1,0 +1,96 @@
+# .github/workflows/web-package.yml  (new file)
+name: MSX — web package
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "core/**"
+      - "render/**"
+      - "primitives/**"
+      - "scripts/web/**"
+      - "examples/**"
+      - "Cargo.toml"
+      - ".github/workflows/web-package.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "core/**"
+      - "render/**"
+      - "primitives/**"
+      - "scripts/web/**"
+  workflow_dispatch:
+
+concurrency:
+  group: web-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout MSX
+        uses: actions/checkout@v4
+
+      - name: Checkout MBFA (sibling path dependency)
+        run: |
+          git clone --depth 1 "https://github.com/Mid-D-Man/mbfa.git" \
+            "$(dirname "$GITHUB_WORKSPACE")/mbfa"
+          git config --global --add safe.directory \
+            "$(dirname "$GITHUB_WORKSPACE")/mbfa"
+
+      - name: Checkout DixScript (sibling path dependency)
+        run: |
+          PARENT=$(dirname "$GITHUB_WORKSPACE")
+          git clone --depth 1 "https://github.com/Mid-D-Man/DixScript-Rust.git" \
+            "$PARENT/DixScript-Rust"
+          git config --global --add safe.directory "$PARENT/DixScript-Rust"
+          ln -s "$PARENT/DixScript-Rust/dixscript" "$PARENT/dixscript"
+
+      - name: Install Rust stable with the wasm target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: msx-web-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}
+          restore-keys: msx-web-v1-
+
+      - name: Install wasm-bindgen CLI at the locked version
+        run: |
+          [ -f Cargo.lock ] || cargo generate-lockfile
+          V=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, "", $0); print; exit }' Cargo.lock)
+          echo "wasm-bindgen $V"
+          curl -sSfL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$V/wasm-bindgen-$V-x86_64-unknown-linux-musl.tar.gz" | tar xz
+          sudo mv "wasm-bindgen-$V-x86_64-unknown-linux-musl/wasm-bindgen" /usr/local/bin/
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build the package
+        run: sh scripts/web/build.sh
+
+      - name: Test the package in Node
+        working-directory: web/msx-web
+        run: npm test
+
+      - name: Pack
+        working-directory: web/msx-web
+        run: npm pack
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: msx-web
+          path: web/msx-web/*.tgz
