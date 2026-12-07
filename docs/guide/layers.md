@@ -105,7 +105,7 @@ A `color_matrix` is the 4x5 matrix of `feColorMatrix`, row major. The four rows 
 
 ### Filter graph
 
-A `graph` effect is the form of an SVG `<filter>` that a chain of effects cannot say: named results, two inputs, a flood, a composite, a merge, a blend, a component transfer, noise, a displacement, lighting and regions of their own. It holds a list of nodes, and the result of the last node replaces the layer. Wire version 3. The CPU and SVG renderers draw it, the GPU renderer does not yet.
+A `graph` effect is the form of an SVG `<filter>` that a chain of effects cannot say: named results, two inputs, a flood, a composite, a merge, a blend, a component transfer, noise, a displacement, lighting and regions of their own. It holds a list of nodes, and the result of the last node replaces the layer. Wire version 3. The CPU and SVG renderers draw it. The GPU renderer draws every node except `turbulence` and `lighting`, and leaves out a graph that holds one of those (see [The GPU filter graph](rendering-backends.md#the-gpu-filter-graph)).
 
 ```
 { type = "graph", nodes = [
@@ -138,7 +138,7 @@ The radius of a blur is its standard deviation, the same number as `stdDeviation
 
 An unknown effect type stops the parse. The `std/effects.msx` file ships ready-made presets: `soft_blur`, `heavy_blur`, `soft_shadow`, `long_shadow`, `pressed_inset`, `neon_glow` and `highlight_rim`.
 
-> **Limitation** The GPU renderer applies `blur` only. The other four effects run in the SVG renderer, as a generated filter chain, and in the CPU rasterizer. A GPU render of a layer with a drop shadow shows the layer without the shadow.
+> **Limitation** The GPU renderer applies `blur`, `blur_xy`, `color_matrix` and `graph`. The shadows and the glows run in the SVG renderer, as a generated filter chain, and in the CPU rasterizer. A GPU render of a layer with a drop shadow shows the layer without the shadow.
 
 ## Paint order and z_index
 

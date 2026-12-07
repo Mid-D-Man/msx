@@ -1,6 +1,7 @@
 // render/msx-render-gpu/src/effects.rs
 //! GPU post-processing effects for `Layer`. Currently: `Effect::Blur`,
-//! `Effect::BlurXY` and `Effect::ColorMatrix`.
+//! `Effect::BlurXY`, `Effect::ColorMatrix` and `Effect::Graph`, which
+//! `filter_graph.rs` runs.
 //!
 //! ## Still open
 //! `DropShadow`/`InnerShadow`/`OuterGlow`/`InnerGlow` all reuse this
@@ -36,6 +37,8 @@
 use wgpu::util::DeviceExt;
 
 use msx_ast::Effect;
+
+use crate::filter_graph::GpuFilterGraph;
 
 use crate::target::OffscreenTarget;
 
@@ -140,6 +143,7 @@ pub struct GpuEffects {
     sampler: wgpu::Sampler,
     color_pipeline: wgpu::RenderPipeline,
     color_layout: wgpu::BindGroupLayout,
+    graph: GpuFilterGraph,
 }
 
 impl GpuEffects {
@@ -302,7 +306,7 @@ impl GpuEffects {
             cache: None,
         });
 
-        GpuEffects { pipeline, bind_group_layout, sampler, color_pipeline, color_layout }
+        GpuEffects { pipeline, bind_group_layout, sampler, color_pipeline, color_layout, graph: GpuFilterGraph::new(device) }
     }
 
     /// Runs the blur and color matrix effects of `effects` in order. A blur
@@ -321,6 +325,10 @@ impl GpuEffects {
                 Effect::Blur { radius } => self.blur(device, queue, input_view, src.width(), src.height(), *radius as f32, *radius as f32),
                 Effect::BlurXY { rx, ry } => self.blur(device, queue, input_view, src.width(), src.height(), *rx as f32, *ry as f32),
                 Effect::ColorMatrix { values, linear } => Some(self.color_pass(device, queue, input_view, src.width(), src.height(), values, *linear)),
+                Effect::Graph(graph) => match current.as_ref() {
+                    Some(prev) => self.graph.apply(device, queue, prev, graph),
+                    None => self.graph.apply(device, queue, src, graph),
+                },
                 _ => None,
             };
             if next.is_some() {
