@@ -16,15 +16,18 @@
 <div class="row">
   <div><h3>Canvas (CPU renderer)</h3><canvas id="canvas"></canvas></div>
   <div><h3>SVG</h3><div id="svg" class="svg"></div></div>
+  <div><h3>WebGPU</h3><canvas id="gpu"></canvas><p id="gpu-note"></p></div>
 </div>
 <p id="log"></p>
 <script type="module">
-  import { initMsx, MsxScene, MsxPlayer } from '../src/index.js';
+  import { initMsx, MsxGpu, MsxScene, MsxPlayer } from '../src/index.js';
 
   const src = document.getElementById('src');
   const log = document.getElementById('log');
   let players = [];
   let scene = null;
+  let gpu = null;
+  const gpuNote = document.getElementById('gpu-note');
 
   src.value = `@CONFIG( version -> "1.0.0" )
 @DATA(
@@ -33,7 +36,7 @@
     { type = "circle", cx = 120, cy = 60, r = 40, style = { fill = #4a9eff, stroke = #ffffff, stroke_width = 3 } }
 )`;
 
-  function show(next) {
+  async function show(next) {
     players.forEach((p) => p.dispose());
     scene?.free();
     scene = next;
@@ -42,17 +45,34 @@
       new MsxPlayer(scene, document.getElementById('canvas')),
       new MsxPlayer(scene, document.getElementById('svg'), { renderer: 'svg' }),
     ];
+    if (gpu) {
+      try {
+        await gpu.loadShaders(scene);
+      } catch (error) {
+        gpuNote.textContent = `shaders: ${error}`;
+      }
+      players.push(new MsxPlayer(scene, document.getElementById('gpu'), { renderer: 'gpu', gpu }));
+    }
   }
 
   function run(text) {
     try {
-      show(text.trimStart().startsWith('<') ? MsxScene.fromSvg(text) : MsxScene.fromSource(text));
+      show(text.trimStart().startsWith('<') ? MsxScene.fromSvg(text) : MsxScene.fromSource(text)).catch((error) => { log.textContent = String(error); });
     } catch (error) {
       log.textContent = String(error);
     }
   }
 
   await initMsx();
+  if (MsxGpu.supported) {
+    try {
+      gpu = await MsxGpu.create(document.getElementById('gpu'));
+    } catch (error) {
+      gpuNote.textContent = `WebGPU is not available here: ${error}`;
+    }
+  } else {
+    gpuNote.textContent = 'This browser has no WebGPU.';
+  }
   run(src.value);
   src.addEventListener('input', () => run(src.value));
   document.getElementById('file').addEventListener('change', async (event) => {
@@ -60,7 +80,7 @@
     if (!file) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (file.name.endsWith('.msxb')) {
-      try { show(MsxScene.fromBinary(bytes)); } catch (error) { log.textContent = String(error); }
+      try { await show(MsxScene.fromBinary(bytes)); } catch (error) { log.textContent = String(error); }
     } else {
       src.value = new TextDecoder().decode(bytes);
       run(src.value);

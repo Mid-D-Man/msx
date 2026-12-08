@@ -43,6 +43,12 @@ impl GpuContext {
         }
     }
 
+    /// Wraps a device and queue the caller created, for a caller that owns the
+    /// instance, such as a page that also needs a surface from it.
+    pub fn from_parts(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        GpuContext { device, queue }
+    }
+
     /// Builds a fresh instance, adapter and device under the creation lock.
     pub(crate) fn create() -> Result<Self, String> {
         let _guard = CREATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -53,7 +59,7 @@ impl GpuContext {
     /// when none of them gives an adapter. Asking for every backend at once
     /// also starts EGL on machines that have it, which a software Vulkan
     /// driver does not need and which is the less settled of the two paths.
-    async fn new_async() -> Result<Self, String> {
+    pub async fn new_async() -> Result<Self, String> {
         match Self::with_backends(wgpu::Backends::PRIMARY).await {
             Ok(context) => Ok(context),
             Err(primary) => Self::with_backends(wgpu::Backends::SECONDARY).await.map_err(|_| primary),

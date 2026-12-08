@@ -27,8 +27,9 @@ The optimized module is about 6.5 MB, or 2.0 MB gzipped. The embedded Noto Sans 
 |---|---|---|
 | `scene.rgba(t)`, `scene.draw(canvas, t)`, `MsxPlayer` with `renderer: 'canvas'` | CPU | RGBA pixels, straight alpha |
 | `scene.svg(t)`, `MsxPlayer` with `renderer: 'svg'` | SVG | SVG text |
+| `MsxGpu.draw(scene, t)`, `MsxPlayer` with `renderer: 'gpu'` | GPU, through WebGPU | Pixels on the canvas of the `MsxGpu` |
 
-The canvas path is the default because the CPU renderer draws signed distance fields, splats, conic gradients and all eight layer effects, which the SVG renderer leaves out. Shader fills draw their `fallback_color` in both, since the WGSL shaders need the GPU renderer. A WebGPU path is not part of the package yet. See [Rendering backends](rendering-backends.md) for the full matrix.
+The canvas path is the default because the CPU renderer draws signed distance fields, splats, conic gradients and all eight layer effects, which the SVG renderer leaves out. Shader fills draw their `fallback_color` in both, since the WGSL shaders need the GPU renderer. That renderer is the third path, `MsxGpu`, described under [WebGPU](#webgpu). See [Rendering backends](rendering-backends.md) for the full matrix.
 
 `t` is elapsed time in seconds, not a position in the timeline. The loop mode of the scene wraps or reverses it, so a player only has to keep a clock.
 
@@ -42,12 +43,14 @@ The canvas path is the default because the CPU renderer draws signed distance fi
 | `MsxScene.fromBinary(bytes)` | Decodes the output of `msx compile` |
 | `MsxScene.fromSvg(text)` | Imports an SVG document. `warnings` lists what the importer could not express |
 | `MsxScene.load(url)` | Fetches a URL and picks the reader from the content: compiled scenes start with the bytes `MSX\0`, SVG with `<`, anything else is source |
-| `width`, `height`, `duration`, `animated`, `loopMode`, `warnings` | Read only properties |
+| `width`, `height`, `duration`, `animated`, `loopMode`, `warnings`, `shaders` | Read only properties. `shaders` lists the `source_ref` of each shader the scene defines |
 | `svg(t)`, `rgba(t)`, `imageData(t)`, `draw(target, t)` | Frames. `draw` accepts a canvas, an offscreen canvas or a 2D context and resizes a canvas to the scene |
 | `toSource()`, `compile()` | The scene as `.msx` text or as compressed binary |
 | `free()` | Releases the scene held in the module |
-| `new MsxPlayer(scene, target, options)` | Plays into a canvas or, with `renderer: 'svg'`, into an element. Options are `speed`, `loop`, `autoplay` and `onframe` |
-| `<msx-view>` | Attributes `src`, `renderer`, `speed`, `loop` and `paused`. Fires `msx-load` and `msx-error` |
+| `MsxGpu.supported`, `MsxGpu.create(canvas)` | Whether the browser has WebGPU, and a canvas bound to the GPU renderer. `create` rejects when WebGPU is missing or refuses |
+| `gpu.addShader(path, wgsl)`, `gpu.loadShaders(scene, baseUrl)`, `gpu.draw(scene, t)` | Hand over shader source, fetch the shaders of a scene, draw a frame |
+| `new MsxPlayer(scene, target, options)` | Plays into a canvas or, with `renderer: 'svg'`, into an element, or with `renderer: 'gpu'` and a `gpu` option, through an `MsxGpu`. Options are `speed`, `loop`, `autoplay` and `onframe` |
+| `<msx-view>` | Attributes `src`, `renderer` (`canvas`, `svg` or `gpu`), `speed`, `loop` and `paused`. Fires `msx-load`, `msx-error` and, when `gpu` was asked for and not available, `msx-fallback` |
 
 ## The wasm crate
 
@@ -63,13 +66,27 @@ The canvas path is the default because the CPU renderer draws signed distance fi
 
 `src/element.js` defines `<msx-view>`. It ignores a result that arrives after `src` changed, and frees the scene it replaces.
 
+## WebGPU
+
+`MsxGpu` binds a canvas to `msx-render-gpu`, the same renderer the command line uses, through the browser's WebGPU. It exists because the shader fills in a scene are WGSL, and only this renderer runs them. `src/gpu.rs` in the wasm crate builds it, and only the browser build has it.
+
+`create` asks for the WebGPU backend, makes a surface from the canvas, requests an adapter that can present to it, and configures the surface as `rgba8unorm`, the format the renderer draws in. It rejects, with a message, when the browser has no WebGPU, no adapter, or a canvas that cannot take that format. `draw` renders the frame into a texture of the renderer and copies that texture to the surface, so nothing is read back to the CPU. A browser could not wait for a read back, which is why the renderer gained `render_to_frame`, `new_async` and `from_device` next to the blocking calls the command line uses.
+
+A scene names its shaders by `source_ref`, a path relative to the `.msx` file, and a browser has no files for the renderer to read. `register_shader_source` in the GPU crate is a table the renderer consults before the file system, keyed by the resolved path. `MsxScene.shaders` lists the paths a scene needs, `gpu.loadShaders(scene, baseUrl)` fetches each one relative to `baseUrl` and registers it, and `gpu.addShader` registers one by hand. A shader that was never registered paints its `fallback_color`.
+
+A canvas that has given out a WebGPU context cannot give a 2D context, so the code that falls back to the CPU needs a new canvas. `<msx-view renderer="gpu">` does that and fires `msx-fallback` with the reason. Code that uses `MsxGpu` directly does the same by hand.
+
+The GPU filter graph (see [The GPU filter graph](rendering-backends.md#the-gpu-filter-graph)) runs in the browser too, except for `turbulence` and `lighting`, which no GPU path has yet.
+
 ## Testing
 
-`web/msx-web/test/node.test.mjs` loads the real module in Node and checks the size and pixels of a still scene, a compile and decode roundtrip, an SVG import, the loop wrapping of an animated example, error handling for broken input, and `draw` and `MsxPlayer` against a stubbed canvas and frame clock. Nothing here has run in a real browser yet, so the canvas, `ImageData` and custom element code is only checked through the stubs.
+`web/msx-web/test/node.test.mjs` loads the real module in Node and checks the size and pixels of a still scene, a compile and decode roundtrip, an SVG import, the loop wrapping of an animated example, error handling for broken input, and `draw` and `MsxPlayer` against a stubbed canvas and frame clock. The WebGPU wrapper is tested for what Node can show: `MsxGpu.supported` is false, `create` rejects, and the player calls `draw` on a stand in object. The GPU renderer behind it passes its own suite natively, including a shader that comes from `register_shader_source` with no file on disk. Nothing here has run in a real browser yet, so the canvas, `ImageData`, custom element and WebGPU code is only checked through stubs and by the fact that the module compiles for `wasm32-unknown-unknown`.
 
 ## Fixes and Problems
 
 - `msx-wasm` had never been compiled when this package was added. It built for `wasm32-unknown-unknown` with rustc 1.97 and wasm-bindgen 0.2.130 without source changes.
 - A `wasm-opt` pass with older binaryen releases produces a module that fails to compile in V8. The build script leaves it off by default.
 - The package is not published to npm. The version follows the workspace.
-- The GPU renderer has no browser path. WebGPU playback, shader fills in the browser and a worker based renderer are open.
+- The WebGPU path has never run in a browser. It builds, and the pieces it uses are tested natively, but surface creation, the format choice and the copy to the canvas are untried. If `MsxGpu.create` fails, the element falls back to the CPU canvas.
+- The WebGPU backend of wgpu needs the `web_sys_unstable_apis` cfg, which `scripts/web/build.sh` sets in `RUSTFLAGS`.
+- A worker based renderer and `turbulence` and `lighting` on the GPU are open.

@@ -11,6 +11,10 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 
 target_dir=${CARGO_TARGET_DIR:-target}
+
+# The WebGPU backend of wgpu uses the browser bindings that web-sys keeps behind
+# this flag. Without it the module builds and has no WebGPU.
+export RUSTFLAGS="${RUSTFLAGS:-} --cfg=web_sys_unstable_apis"
 out=web/msx-web/pkg
 
 [ -f Cargo.lock ] || cargo generate-lockfile

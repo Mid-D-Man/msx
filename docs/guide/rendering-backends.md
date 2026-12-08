@@ -58,6 +58,7 @@ Where a gradient is not interpolated, the paint is the average of its stops. Tha
 - A shader fill runs for real on shapes, SDF nodes, splats and shapes inside layers. Shader strokes fall back to the flat color, and a shape's `opacity` is not multiplied into the shader output.
 - When the shader file cannot be read, the GPU renderer paints `fallback_color` and prints a line on the standard error stream.
 - Layers composite in an isolated buffer with all twelve blend modes, and `blur`, `blur_xy`, `color_matrix` and `graph` are the effects implemented. The shadows and the glows are skipped, and so is a `graph` that holds `turbulence` or `lighting`.
+- A caller that cannot block, which means a browser, uses `GpuRenderer::new_async` or `GpuRenderer::from_device` to build the renderer, and `render_to_frame` to draw into a texture that stays on the GPU. `render_with_shader_dir` is `render_to_frame` followed by a read back. `register_shader_source` hands the renderer the WGSL of a shader by path, and it is consulted before the file system, because a browser has no files. See [Browser package](browser.md#webgpu).
 - A machine with no adapter gets a clear error from the CLI and not a crash.
 
 ### The GPU filter graph

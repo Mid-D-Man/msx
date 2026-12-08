@@ -78,6 +78,7 @@ pub use context::GpuContext;
 pub use effects::GpuEffects;
 pub use layer::LayerCompositor;
 pub use pipeline::VectorPipeline;
+pub use shader::{clear_shader_sources, register_shader_source};
 pub use sdf::SdfPipeline;
 pub use splat::SplatPipeline;
 pub use target::OffscreenTarget;
@@ -104,9 +105,51 @@ pub struct GpuRenderer {
     gpu_effects: GpuEffects,
 }
 
+/// A finished frame, still on the GPU: `Rgba8Unorm`, usable as a copy source.
+pub struct GpuFrame {
+    target: OffscreenTarget,
+}
+
+impl GpuFrame {
+    pub fn texture(&self) -> &wgpu::Texture {
+        self.target.texture()
+    }
+
+    pub fn width(&self) -> u32 {
+        self.target.width()
+    }
+
+    pub fn height(&self) -> u32 {
+        self.target.height()
+    }
+}
+
 impl GpuRenderer {
     pub fn new() -> Result<Self, String> {
-        let context = GpuContext::new()?;
+        Ok(Self::with_context(GpuContext::new()?))
+    }
+
+    /// The same renderer, built with `await` so it can run where nothing may
+    /// block, which is a browser. It asks for the native APIs and for the
+    /// browser's WebGPU, whichever the platform has.
+    pub async fn new_async() -> Result<Self, String> {
+        Ok(Self::with_context(GpuContext::new_async().await?))
+    }
+
+    /// A renderer on a device and queue the caller made.
+    pub fn from_device(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        Self::with_context(GpuContext::from_parts(device, queue))
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.context.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.context.queue
+    }
+
+    fn with_context(context: GpuContext) -> Self {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let vector_pipeline = VectorPipeline::new(&context.device, format);
         let sdf_pipeline = SdfPipeline::new(&context.device, format);
@@ -116,7 +159,7 @@ impl GpuRenderer {
         let layer_compositor = LayerCompositor::new(&context.device, format);
         let image_pipeline = ImagePipeline::new(&context.device, format);
         let gpu_effects = GpuEffects::new(&context.device, format);
-        Ok(GpuRenderer { context, vector_pipeline, sdf_pipeline, splat_pipeline, shader_pipeline, masked_shader_composite, layer_compositor, image_pipeline, gpu_effects })
+        GpuRenderer { context, vector_pipeline, sdf_pipeline, splat_pipeline, shader_pipeline, masked_shader_composite, layer_compositor, image_pipeline, gpu_effects }
     }
 
     /// Renders exactly like the `Renderer` trait's `render`, but with
@@ -133,6 +176,15 @@ impl GpuRenderer {
     /// working directory and `time = 0.0` as a reasonable default for
     /// callers that don't have anything more specific.
     pub fn render_with_shader_dir(&self, scene: &Scene, target: &mut RenderTarget, shader_base_dir: &Path, time: f32) {
+        let frame = self.render_to_frame(scene, shader_base_dir, time);
+        *target = frame.target.read_back(&self.context.device, &self.context.queue);
+    }
+
+    /// Draws the scene and leaves it on the GPU, with no read back. That is
+    /// what a page wants, which copies the frame to its canvas, and the only
+    /// way to render where the CPU may not wait for the GPU. The arguments
+    /// are those of `render_with_shader_dir`.
+    pub fn render_to_frame(&self, scene: &Scene, shader_base_dir: &Path, time: f32) -> GpuFrame {
         let width  = scene.canvas.width.round().max(1.0) as u32;
         let height = scene.canvas.height.round().max(1.0) as u32;
 
@@ -190,7 +242,7 @@ impl GpuRenderer {
             time,
         );
 
-        *target = offscreen.read_back(&self.context.device, &self.context.queue);
+        GpuFrame { target: offscreen }
     }
 }
 
@@ -548,6 +600,72 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         renderer.render_with_shader_dir(&scene, &mut target, &shader_dir, 0.0);
 
         assert_eq!(target.get_pixel(10, 10), [0, 255, 0, 255], "expected the real shader's solid green, not the def's red fallback_color");
+    }
+
+    const GREEN_WGSL: &str = "\
+struct Uniforms { time: f32 }
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@fragment
+fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+}
+";
+
+    fn shader_scene(source_ref: &str) -> Scene {
+        let style = Style { fill: Some(Paint::Ref("url(#solid_green)".to_string())), stroke: Some(Paint::None), stroke_width: Some(0.0), opacity: Some(1.0), ..Default::default() };
+        let rect = Element::Rect(Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0, rx: None, ry: None, id: None, transform: None, style });
+        let mut scene = Scene::new(Canvas::new(20.0, 20.0, Color::BLACK));
+        scene.defs.push(Def::Shader(ShaderDef::new("solid_green", source_ref, Color::rgb(255, 0, 0))));
+        scene.elements.push(rect);
+        scene
+    }
+
+    /// A page has no files, so it registers the WGSL it fetched. The def points at a path that
+    /// does not exist on disk, which can only draw green if the registered text was used.
+    #[test]
+    fn a_registered_shader_source_runs_without_a_file_if_a_gpu_adapter_is_available() {
+        let Ok(renderer) = GpuRenderer::new() else {
+            eprintln!("skipping: no GPU adapter available in this environment");
+            return;
+        };
+        let scene = shader_scene("msx_registered_only_shader.wgsl");
+        let mut missing = RenderTarget::new(20, 20);
+        renderer.render_with_shader_dir(&scene, &mut missing, Path::new(""), 0.0);
+        assert_eq!(missing.get_pixel(10, 10), [255, 0, 0, 255], "without a source the def paints its fallback color");
+
+        register_shader_source("msx_registered_only_shader.wgsl", GREEN_WGSL);
+        let mut found = RenderTarget::new(20, 20);
+        renderer.render_with_shader_dir(&scene, &mut found, Path::new(""), 0.0);
+        assert_eq!(found.get_pixel(10, 10), [0, 255, 0, 255]);
+        clear_shader_sources();
+    }
+
+    /// The frame left on the GPU is the frame `render` reads back, and a renderer built from a
+    /// device it was handed, or with `await`, draws the same.
+    #[test]
+    fn a_frame_kept_on_the_gpu_and_a_renderer_built_another_way_draw_the_same_if_a_gpu_adapter_is_available() {
+        let Ok(renderer) = GpuRenderer::new() else {
+            eprintln!("skipping: no GPU adapter available in this environment");
+            return;
+        };
+        let scene = shader_scene("not_used.wgsl");
+        let mut plain = RenderTarget::new(20, 20);
+        renderer.render(&scene, &mut plain);
+
+        let frame = renderer.render_to_frame(&scene, Path::new(""), 0.0);
+        assert_eq!((frame.width(), frame.height()), (20, 20));
+        let kept = frame.target.read_back(renderer.device(), renderer.queue());
+        assert_eq!(kept.get_pixel(10, 10), plain.get_pixel(10, 10));
+
+        let handed = GpuRenderer::from_device(renderer.device().clone(), renderer.queue().clone());
+        let mut from_device = RenderTarget::new(20, 20);
+        handed.render(&scene, &mut from_device);
+        assert_eq!(from_device.get_pixel(10, 10), plain.get_pixel(10, 10));
+
+        let awaited = pollster::block_on(GpuRenderer::new_async()).expect("an adapter was available a moment ago");
+        let mut from_async = RenderTarget::new(20, 20);
+        awaited.render(&scene, &mut from_async);
+        assert_eq!(from_async.get_pixel(10, 10), plain.get_pixel(10, 10));
     }
 
     /// Same fix, SDF family: `draw_all_elements`'s `Option<&SdfShaderContext>`

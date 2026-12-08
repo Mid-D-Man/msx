@@ -35,6 +35,14 @@ msx-parser     = { workspace = true }
 wasm-bindgen = "0.2"
 console_error_panic_hook = "0.1"
 
+# WebGPU playback only exists in the browser build. The native build of this
+# crate, which the tests use, does not pull in a GPU stack.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+msx-render-gpu = { workspace = true }
+wgpu = { workspace = true }
+web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+wasm-bindgen-futures = "0.4"
+
 [profile.release]
 # Optimize for binary size, not speed — this ships over the network to
 # a browser on every playground page load; a few extra milliseconds of

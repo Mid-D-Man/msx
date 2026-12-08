@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { before, test } from 'node:test';
 
-import { initMsxSync, MsxPlayer, MsxScene } from '../src/index.js';
+import { initMsxSync, MsxGpu, MsxPlayer, MsxScene } from '../src/index.js';
 
 const STILL = `@CONFIG( version -> "1.0.0" )
 @DATA(
@@ -105,4 +105,25 @@ test('draw sizes the canvas and the player advances time frame by frame', () => 
 
   const frozen = new MsxPlayer(still, canvas);
   assert.equal(frozen.playing, false);
+});
+
+test('a scene lists its shaders and WebGPU is reported missing in Node', async () => {
+  const source = readFileSync(new URL('../../../examples/aurora_emblem.msx', import.meta.url), 'utf8');
+  const scene = MsxScene.fromSource(source);
+  assert.ok(scene.shaders.includes('shaders/aurora.wgsl'), String(scene.shaders));
+  assert.equal(MsxScene.fromSource(STILL).shaders.length, 0);
+  assert.equal(MsxGpu.supported, false);
+  await assert.rejects(() => MsxGpu.create({}), /no WebGPU/);
+});
+
+test("the player draws through a gpu object and refuses renderer 'gpu' without one", () => {
+  const scene = MsxScene.fromSource(STILL);
+  assert.throws(() => new MsxPlayer(scene, {}, { renderer: 'gpu' }), /gpu option/);
+  const drawn = [];
+  const gpu = { draw: (s, t) => drawn.push([s, t]) };
+  const player = new MsxPlayer(scene, {}, { renderer: 'gpu', gpu });
+  assert.equal(drawn.length, 1);
+  assert.equal(drawn[0][0], scene);
+  player.seek(2);
+  assert.deepEqual(drawn[1][1], 2);
 });

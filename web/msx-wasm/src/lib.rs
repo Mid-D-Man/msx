@@ -18,6 +18,8 @@
 //! beyond the unit tests at the bottom of this file.
 
 mod handle;
+#[cfg(target_arch = "wasm32")]
+mod gpu;
 
 pub use handle::MsxScene;
 

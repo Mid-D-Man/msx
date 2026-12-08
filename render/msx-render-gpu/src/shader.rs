@@ -101,6 +101,35 @@ pub(crate) struct PendingShaderShape {
 /// one compiled pipeline rather than rebuilding per shape per frame.
 type PipelineKey = (PathBuf, String);
 
+thread_local! {
+    /// WGSL text a caller handed over, keyed by the path the renderer would
+    /// otherwise read: `base_dir` joined with the `source_ref` of the def. A
+    /// browser has no files to read, so the page registers what it fetched.
+    static SOURCES: RefCell<HashMap<PathBuf, String>> = RefCell::new(HashMap::new());
+}
+
+/// Makes `wgsl` the source of the shader at `path` for renderers on this
+/// thread. `path` is the resolved path, which for a renderer given an empty
+/// base directory is the `source_ref` of the def as written. It takes
+/// precedence over a file of the same path.
+pub fn register_shader_source(path: impl Into<PathBuf>, wgsl: impl Into<String>) {
+    SOURCES.with(|s| {
+        s.borrow_mut().insert(path.into(), wgsl.into());
+    });
+}
+
+/// Forgets every source `register_shader_source` was given on this thread.
+pub fn clear_shader_sources() {
+    SOURCES.with(|s| s.borrow_mut().clear());
+}
+
+fn load_source(path: &Path) -> std::io::Result<String> {
+    if let Some(text) = SOURCES.with(|s| s.borrow().get(path).cloned()) {
+        return Ok(text);
+    }
+    std::fs::read_to_string(path)
+}
+
 pub(crate) struct ShaderFillPipeline {
     vertex_module: wgpu::ShaderModule,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -176,7 +205,7 @@ impl ShaderFillPipeline {
         let key: PipelineKey = (resolved_path.clone(), shape.shader.entry_point.clone());
 
         if !self.cache.borrow().contains_key(&key) {
-            let source = std::fs::read_to_string(&resolved_path).map_err(|e| {
+            let source = load_source(&resolved_path).map_err(|e| {
                 format!("shader def '{}': failed to read source_ref '{}' (resolved to {}): {}", shape.shader.id, shape.shader.source_ref, resolved_path.display(), e)
             })?;
             let pipeline = self.build_pipeline(device, &source, &shape.shader.entry_point);

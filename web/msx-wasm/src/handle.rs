@@ -21,6 +21,14 @@ fn js_err<E: ToString>(e: E) -> JsValue {
     JsValue::from_str(&e.to_string())
 }
 
+impl MsxScene {
+    /// The scene with its animation resolved at `t` seconds of elapsed time.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn frame_at(&self, t: f64) -> Scene {
+        msx_anim::resolve_at_time(&self.scene, t)
+    }
+}
+
 /// A parsed scene, from `.msx` source, a compiled binary or an SVG document.
 #[wasm_bindgen]
 pub struct MsxScene {
@@ -80,6 +88,21 @@ impl MsxScene {
     #[wasm_bindgen(getter, js_name = loopMode)]
     pub fn loop_mode(&self) -> String {
         self.scene.loop_mode.to_dixscript_str().to_string()
+    }
+
+    /// The `source_ref` of every shader the scene defines, as written. A page
+    /// fetches these files and hands them to `MsxGpu.addShader` under the same
+    /// names, because a browser has no file system for the renderer to read.
+    #[wasm_bindgen(getter)]
+    pub fn shaders(&self) -> Vec<String> {
+        self.scene
+            .defs
+            .iter()
+            .filter_map(|d| match d {
+                msx_ast::Def::Shader(s) => Some(s.source_ref.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// What the importer reported, empty for a scene that did not come from SVG.

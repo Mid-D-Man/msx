@@ -3,11 +3,14 @@
 // NOTICE: Full documentation, design decisions, and fix history for this file
 // live in docs/guide/browser.md, section "The JavaScript package"
 // ============================================================================
-import init, { initSync, MsxScene as RawScene, init_panic_hook } from '../pkg/msx_wasm.js';
+import init, { initSync, MsxScene as RawScene, MsxGpu as RawGpu, init_panic_hook } from '../pkg/msx_wasm.js';
 
 const MAGIC = [0x4d, 0x53, 0x58, 0x00];
 
 let ready = null;
+
+// The wasm object behind each MsxScene, for MsxGpu, which draws it.
+const rawOf = new WeakMap();
 
 /**
  * Loads the wasm module once. With no argument the module is fetched from the
@@ -40,6 +43,7 @@ export class MsxScene {
 
   constructor(raw) {
     this.#raw = raw;
+    rawOf.set(this, raw);
   }
 
   static fromSource(source) {
@@ -91,6 +95,11 @@ export class MsxScene {
     return this.#raw.warnings;
   }
 
+  /** The `source_ref` of each shader the scene defines, as written. */
+  get shaders() {
+    return this.#raw.shaders;
+  }
+
   /** The frame at `t` seconds as SVG text. */
   svg(t = 0) {
     return this.#raw.svg(t);
@@ -134,13 +143,66 @@ export class MsxScene {
 }
 
 /**
+ * A canvas drawn by the GPU renderer through WebGPU. It runs shader fills,
+ * which the CPU renderer and the SVG renderer paint with their fallback color,
+ * and it needs a browser with WebGPU. A canvas that is given to it cannot also
+ * give a 2D context, so a caller that falls back to the CPU needs a new canvas.
+ */
+export class MsxGpu {
+  #raw;
+
+  constructor(raw) {
+    this.#raw = raw;
+  }
+
+  /** Whether this browser has WebGPU at all. It can still fail to give an adapter. */
+  static get supported() {
+    return typeof navigator !== 'undefined' && Boolean(navigator.gpu);
+  }
+
+  /** Rejects when WebGPU is missing or refuses, so the caller can use the CPU instead. */
+  static async create(canvas) {
+    if (!MsxGpu.supported) throw new Error('this browser has no WebGPU');
+    await initMsx();
+    return new MsxGpu(await RawGpu.create(canvas));
+  }
+
+  /** Gives the renderer the WGSL of one shader, under the `source_ref` the scene uses. */
+  addShader(path, wgsl) {
+    this.#raw.addShader(path, wgsl);
+  }
+
+  /** Fetches every shader of the scene, relative to `baseUrl`, and adds it. */
+  async loadShaders(scene, baseUrl = globalThis.location?.href) {
+    await Promise.all(
+      scene.shaders.map(async (ref) => {
+        const response = await fetch(new URL(ref, baseUrl));
+        if (!response.ok) throw new Error(`${ref}: ${response.status} ${response.statusText}`);
+        this.#raw.addShader(ref, await response.text());
+      }),
+    );
+  }
+
+  /** Draws the frame at `t` seconds, and resizes the canvas to the scene. */
+  draw(scene, t = 0) {
+    this.#raw.draw(rawOf.get(scene), t);
+  }
+
+  free() {
+    this.#raw.free();
+  }
+}
+
+/**
  * Plays a scene into a canvas (`renderer: 'canvas'`, the default, which draws
- * everything the CPU renderer does) or into an element as SVG (`'svg'`).
+ * everything the CPU renderer does), into an element as SVG (`'svg'`), or into
+ * the canvas of an `MsxGpu` (`'gpu'`, with that object as the `gpu` option).
  */
 export class MsxPlayer {
   #scene;
   #target;
   #renderer;
+  #gpu;
   #speed;
   #loop;
   #onframe;
@@ -149,7 +211,9 @@ export class MsxPlayer {
   #raf = 0;
   #playing = false;
 
-  constructor(scene, target, { renderer = 'canvas', speed = 1, loop = true, autoplay = true, onframe = null } = {}) {
+  constructor(scene, target, { renderer = 'canvas', gpu = null, speed = 1, loop = true, autoplay = true, onframe = null } = {}) {
+    if (renderer === 'gpu' && !gpu) throw new Error("renderer 'gpu' needs the gpu option, an MsxGpu");
+    this.#gpu = gpu;
     this.#scene = scene;
     this.#target = target;
     this.#renderer = renderer;
@@ -206,6 +270,8 @@ export class MsxPlayer {
   #render() {
     if (this.#renderer === 'svg') {
       this.#target.innerHTML = this.#scene.svg(this.#elapsed);
+    } else if (this.#renderer === 'gpu') {
+      this.#gpu.draw(this.#scene, this.#elapsed);
     } else {
       this.#scene.draw(this.#target, this.#elapsed);
     }
