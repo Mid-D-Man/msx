@@ -47,6 +47,8 @@ const OP_TILE: u32 = 9u;
 const OP_CONVOLVE: u32 = 10u;
 const OP_DISPLACE: u32 = 11u;
 const OP_ALPHA: u32 = 12u;
+const OP_NOISE: u32 = 13u;
+const OP_LIGHT: u32 = 14u;
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -405,6 +407,220 @@ fn displace_op(x: i32, y: i32) -> vec4<f32> {
     return load_a(sx, sy);
 }
 
+
+// ---- feTurbulence ---------------------------------------------------------
+// The Perlin code of the SVG 1.1 specification. `extra` holds the 256 selector
+// entries as u32 bits, then 256 gradients of 8 floats (the x components of the
+// four channels, then their y components), then four i32 per octave for the
+// stitch (width, height, wrap x, wrap y). `p.f0` is (frequency x, frequency y,
+// origin x, origin y) and `p.i0` is (octaves, fractal, stitch).
+
+fn nz_sel(b: i32) -> i32 {
+    return i32(bitcast<u32>(extra[u32(b & 255)]));
+}
+
+fn nz_grad(entry: i32, k: i32) -> f32 {
+    return extra[256u + u32(entry) * 8u + u32(k)];
+}
+
+fn nz_stitch(octave: i32, field: u32) -> i32 {
+    return bitcast<i32>(extra[2304u + u32(octave) * 4u + field]);
+}
+
+fn s_curve(t: f32) -> f32 {
+    return t * t * (3.0 - 2.0 * t);
+}
+
+fn quantize(v: f32) -> f32 {
+    return clamp(floor(v * 255.0 + 0.5) / 255.0, 0.0, 1.0);
+}
+
+fn nz_half(g00: i32, g10: i32, g01: i32, g11: i32, k: i32, r00: f32, r10: f32, r01: f32, r11: f32, sx: f32, sy: f32) -> f32 {
+    let d00 = nz_grad(g00, k) * r00;
+    let d10 = nz_grad(g10, k) * r10;
+    let d01 = nz_grad(g01, k) * r01;
+    let d11 = nz_grad(g11, k) * r11;
+    let a = d00 + (d10 - d00) * sx;
+    let b = d01 + (d11 - d01) * sx;
+    return a + (b - a) * sy;
+}
+
+fn noise_op(x: i32, y: i32) -> vec4<f32> {
+    if (!in_rect(x, y)) { return vec4<f32>(0.0); }
+    let octaves = p.i0.x;
+    let fractal = p.i0.y != 0;
+    let stitch = p.i0.z != 0;
+    let point = (vec2<f32>(f32(x), f32(y)) - p.f0.zw) * p.f0.xy;
+    var sum = vec4<f32>(0.0);
+    var factor = 1.0;
+    for (var o: i32 = 0; o < octaves; o = o + 1) {
+        // The cell is 4096 plus the floor and the offset is what is left, so the
+        // 4096 does not cost the offset any bits.
+        let uy = point.y * factor;
+        let ux = point.x * factor;
+        let fy = floor(uy);
+        let fx = floor(ux);
+        let ry0 = uy - fy;
+        let rx0 = ux - fx;
+        var by0 = 4096 + i32(fy);
+        var by1 = by0 + 1;
+        var bx0 = 4096 + i32(fx);
+        var bx1 = bx0 + 1;
+        if (stitch) {
+            let sw = nz_stitch(o, 0u);
+            let sh = nz_stitch(o, 1u);
+            let wx = nz_stitch(o, 2u);
+            let wy = nz_stitch(o, 3u);
+            if (by0 >= wy) { by0 = by0 - sh; }
+            if (by1 >= wy) { by1 = by1 - sh; }
+            if (bx0 >= wx) { bx0 = bx0 - sw; }
+            if (bx1 >= wx) { bx1 = bx1 - sw; }
+        }
+        let i = nz_sel(bx0);
+        let j = nz_sel(bx1);
+        let g00 = nz_sel(i + (by0 & 255));
+        let g10 = nz_sel(j + (by0 & 255));
+        let g01 = nz_sel(i + (by1 & 255));
+        let g11 = nz_sel(j + (by1 & 255));
+        let sx = s_curve(rx0);
+        let sy = s_curve(ry0);
+        let rx1 = rx0 - 1.0;
+        let ry1 = ry0 - 1.0;
+        let weight = 1.0 / factor;
+        for (var c: i32 = 0; c < 4; c = c + 1) {
+            var v = nz_half(g00, g10, g01, g11, c, rx0, rx1, rx0, rx1, sx, sy) + nz_half(g00, g10, g01, g11, c + 4, ry0, ry0, ry1, ry1, sx, sy);
+            if (!fractal) { v = abs(v); }
+            sum[c] = sum[c] + v * weight;
+        }
+        factor = factor * 2.0;
+    }
+    var v4 = sum;
+    if (fractal) { v4 = (sum + vec4<f32>(1.0)) * 0.5; }
+    let alpha = quantize(clamp(v4.a, 0.0, 1.0));
+    let rgb = clamp(v4.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * alpha;
+    return vec4<f32>(quantize(rgb.r), quantize(rgb.g), quantize(rgb.b), alpha);
+}
+
+// ---- feDiffuseLighting and feSpecularLighting -------------------------------
+// The alpha of `tex_a` is a height map. `p.i0` is (model: 0 diffuse 1 specular,
+// beam: 0 distant 1 point 2 spot, has cone), `p.f0` is (constant, exponent,
+// surface scale, focus), `p.f1` is (color, cosine of the cone), `p.f2` is
+// (scale x, scale y, origin x, origin y), `p.f3` is the unit direction of a
+// distant light or of the axis of a spot, and `p.f4` the position of a point
+// or spot light.
+
+fn a_px(rx: i32, ry: i32) -> f32 {
+    return load_a(p.rect.x + rx, p.rect.y + ry).a;
+}
+
+// A row of the node rectangle continued past its ends on a straight line.
+fn a_ext(rx: i32, ry: i32, w: i32) -> f32 {
+    if (rx >= 0 && rx < w) { return a_px(rx, ry); }
+    if (w > 1) {
+        if (rx < 0) { return 2.0 * a_px(0, ry) - a_px(1, ry); }
+        return 2.0 * a_px(w - 1, ry) - a_px(w - 2, ry);
+    }
+    return a_px(0, ry);
+}
+
+fn unit(v: f32) -> f32 {
+    if (v != v) { return 0.0; }
+    return clamp(v, 0.0, 1.0);
+}
+
+fn pow0(base: f32, exponent: f32) -> f32 {
+    if (exponent == 0.0) { return 1.0; }
+    return pow(base, exponent);
+}
+
+fn light_op(x: i32, y: i32) -> vec4<f32> {
+    if (!in_rect(x, y)) { return vec4<f32>(0.0); }
+    let w = p.rect.z - p.rect.x;
+    let h = p.rect.w - p.rect.y;
+    let rx = x - p.rect.x;
+    let ry = y - p.rect.y;
+
+    let has_above = ry > 0;
+    let has_below = ry + 1 < h;
+    var wa = 0.0;
+    if (has_above) { wa = 1.0; }
+    var wb = 0.0;
+    if (has_below) { wb = 1.0; }
+    var ra = ry;
+    if (has_above) { ra = ry - 1; }
+    var rb = ry;
+    if (has_below) { rb = ry + 1; }
+    let rows_scale = 1.0 / (wa + 2.0 + wb);
+    let span = wa + wb;
+    var ds = 0.0;
+    if (span > 0.0) { ds = 2.0 / span; }
+
+    let slope_x = ((a_ext(rx + 1, ra, w) - a_ext(rx - 1, ra, w)) * wa
+        + (a_ext(rx + 1, ry, w) - a_ext(rx - 1, ry, w)) * 2.0
+        + (a_ext(rx + 1, rb, w) - a_ext(rx - 1, rb, w)) * wb) * rows_scale;
+    var slope_y: f32;
+    if (w == 1) {
+        slope_y = ds * (a_ext(0, rb, w) - a_ext(0, ra, w));
+    } else if (rx == 0) {
+        slope_y = (2.0 * ds * (a_ext(0, rb, w) - a_ext(0, ra, w)) + ds * (a_ext(1, rb, w) - a_ext(1, ra, w))) / 3.0;
+    } else if (rx == w - 1) {
+        slope_y = (2.0 * ds * (a_ext(w - 1, rb, w) - a_ext(w - 1, ra, w)) + ds * (a_ext(w - 2, rb, w) - a_ext(w - 2, ra, w))) / 3.0;
+    } else {
+        slope_y = (ds * (a_ext(rx - 1, rb, w) - a_ext(rx - 1, ra, w))
+            + ds * (a_ext(rx, rb, w) - a_ext(rx, ra, w)) * 2.0
+            + ds * (a_ext(rx + 1, rb, w) - a_ext(rx + 1, ra, w))) * 0.25;
+    }
+
+    let surface_scale = p.f0.z;
+    let scale = p.f2.xy;
+    let nx = slope_x * (-surface_scale * scale.x);
+    let ny = slope_y * (-surface_scale * scale.y);
+    let nlen = 1.0 / sqrt(nx * nx + ny * ny + 1.0);
+    let normal = vec3<f32>(nx * nlen, ny * nlen, nlen);
+    let user = vec2<f32>((f32(x) - p.f2.z) / scale.x, (f32(y) - p.f2.w) / scale.y);
+    let point = vec3<f32>(user, a_px(rx, ry) * surface_scale);
+
+    var to_light = p.f3.xyz;
+    var intensity = 1.0;
+    if (p.i0.y != 0) {
+        let d = p.f4.xyz - point;
+        let inverse_distance = 1.0 / sqrt(dot(d, d));
+        let l = d * inverse_distance;
+        to_light = l;
+        if (p.i0.y == 2) {
+            let s = p.f3.xyz;
+            let cosine = -dot(l, s);
+            var lit_part = 0.0;
+            if (cosine > 0.0) { lit_part = pow0(cosine, p.f0.w); }
+            intensity = lit_part;
+            if (p.i0.z != 0) {
+                let dx = (cosine * l.x + s.x) * inverse_distance * (1.0 / scale.x);
+                let dy = (cosine * l.y + s.y) * inverse_distance * (1.0 / scale.y);
+                let change = sqrt(dx * dx + dy * dy);
+                let coverage = unit((cosine - p.f1.w) / change + 0.5);
+                intensity = lit_part * coverage;
+            }
+        }
+    }
+
+    let constant = p.f0.x;
+    var rgba: vec4<f32>;
+    if (p.i0.x == 0) {
+        let factor = dot(normal, to_light) * intensity * constant;
+        rgba = vec4<f32>(unit(factor * p.f1.x), unit(factor * p.f1.y), unit(factor * p.f1.z), 1.0);
+    } else {
+        let hz = to_light.z + 1.0;
+        let hl = 1.0 / sqrt(to_light.x * to_light.x + to_light.y * to_light.y + hz * hz);
+        let cosine = (normal.x * to_light.x + normal.y * to_light.y + normal.z * hz) * hl;
+        let factor = pow0(max(cosine, 0.0), p.f0.y) * intensity * constant;
+        let r = unit(factor * p.f1.x);
+        let g = unit(factor * p.f1.y);
+        let b = unit(factor * p.f1.z);
+        rgba = vec4<f32>(r, g, b, max(r, max(g, b)));
+    }
+    return vec4<f32>(quantize(rgba.r), quantize(rgba.g), quantize(rgba.b), quantize(rgba.a));
+}
+
 @fragment
 fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let x = i32(pos.x);
@@ -435,6 +651,8 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         case 10u: { out = convolve_op(x, y); }
         case 11u: { out = displace_op(x, y); }
+        case 13u: { out = noise_op(x, y); }
+        case 14u: { out = light_op(x, y); }
         default: { out = vec4<f32>(0.0, 0.0, 0.0, load_a(x, y).a); }
     }
     if ((p.flags & 4u) != 0u && !in_rect(x, y)) {

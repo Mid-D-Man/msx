@@ -11,13 +11,14 @@
 //! order of the nodes, the color space a node works in, the regions and the
 //! way each operation treats its inputs follow `msx-render-cpu`.
 //!
-//! `feTurbulence` and the lighting nodes are not ported, and a graph that holds
-//! one is not drawn, as before this module existed.
+//! The noise and the lighting nodes run here too. Their tables and constants
+//! are made on the CPU, as `msx-render-cpu` makes them, and the shader does the
+//! per pixel work.
 
 use std::rc::Rc;
 
 use bytemuck::{Pod, Zeroable};
-use msx_ast::{CompositeOp, ConvolveEdge, FilterGraph, FilterInput, FilterNode, FilterOp, FilterRegion, TransferFn};
+use msx_ast::{Color, CompositeOp, ConvolveEdge, FilterGraph, FilterInput, FilterNode, FilterOp, FilterRegion, LightSource, Reflection, TransferFn};
 use wgpu::util::DeviceExt;
 
 use crate::target::OffscreenTarget;
@@ -35,6 +36,8 @@ const OP_TILE: u32 = 9;
 const OP_CONVOLVE: u32 = 10;
 const OP_DISPLACE: u32 = 11;
 const OP_ALPHA: u32 = 12;
+const OP_NOISE: u32 = 13;
+const OP_LIGHT: u32 = 14;
 
 const A_LINEAR: u32 = 1;
 const B_LINEAR: u32 = 2;
@@ -144,15 +147,10 @@ impl GpuFilterGraph {
         GpuFilterGraph { layout, half: make(wgpu::TextureFormat::Rgba16Float), byte: make(wgpu::TextureFormat::Rgba8Unorm) }
     }
 
-    /// Whether every node of the graph has a GPU version.
-    pub fn supports(graph: &FilterGraph) -> bool {
-        graph.nodes.iter().all(|n| !matches!(n.op, FilterOp::Turbulence { .. } | FilterOp::Lighting { .. }))
-    }
-
-    /// Runs the graph on `src`. `None` for an empty or invalid graph and for
-    /// one with a node that has no GPU version, which the caller then skips.
+    /// Runs the graph on `src`. `None` for an empty or invalid graph, which
+    /// the caller then skips.
     pub fn apply(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &OffscreenTarget, graph: &FilterGraph) -> Option<OffscreenTarget> {
-        if graph.nodes.is_empty() || graph.validate().is_err() || !Self::supports(graph) {
+        if graph.nodes.is_empty() || graph.validate().is_err() {
             return None;
         }
         let mut run = Run {
@@ -515,10 +513,205 @@ impl<'a> Run<'a> {
                 let space = src_tex.linear();
                 (self.pass(space, &p, &src_tex, &map_tex, &[]), true)
             }
-            // `apply` has refused these before the first node.
-            FilterOp::Turbulence { .. } | FilterOp::Lighting { .. } => (self.in_space(src, linear), false),
+            FilterOp::Turbulence { fractal, base_x, base_y, octaves, seed, stitch, origin } => {
+                // The tile of stitched noise is the whole region, also where it leaves the buffer.
+                let tile = stitch.then(|| node.region.map_or((0, 0, i64::from(self.width), i64::from(self.height)), covered_pixels));
+                let octaves = (*octaves).min(MAX_OCTAVES);
+                let (data, frequency, stitched) = noise_tables(*seed, usize::from(octaves), (*base_x, *base_y), *origin, tile);
+                p.op = OP_NOISE;
+                p.f[0] = [frequency.0 as f32, frequency.1 as f32, origin.0 as f32, origin.1 as f32];
+                p.i0 = [i32::from(octaves), i32::from(*fractal), i32::from(stitched), 0];
+                (self.pass(linear, &p, &src, &src, &data), true)
+            }
+            FilterOp::Lighting { input, reflection, surface_scale, light, color, scale, origin } => {
+                // Only the alpha is read, which no color space changes.
+                let t = self.input(*input, results);
+                if scale.0 == 0.0 || scale.1 == 0.0 {
+                    p.op = OP_FLOOD;
+                    return (self.pass(linear, &p, &src, &src, &[]), true);
+                }
+                p.op = OP_LIGHT;
+                light_params(&mut p, reflection, light, *surface_scale, *color, *scale, *origin, linear);
+                (self.pass(linear, &p, &t, &t, &[]), true)
+            }
         }
     }
+}
+
+// ---- noise tables -----------------------------------------------------------
+
+const MAX_OCTAVES: u8 = 24;
+const LATTICE: usize = 256;
+const PERLIN_N: f64 = 4096.0;
+const RAND_M: i64 = 2_147_483_647;
+const RAND_A: i64 = 16_807;
+const RAND_Q: i64 = 127_773;
+const RAND_R: i64 = 2_836;
+
+fn setup_seed(seed: i64) -> i64 {
+    let seed = if seed <= 0 { -(seed % (RAND_M - 1)) + 1 } else { seed };
+    seed.min(RAND_M - 1)
+}
+
+fn random(seed: i64) -> i64 {
+    let result = RAND_A * (seed % RAND_Q) - RAND_R * (seed / RAND_Q);
+    if result <= 0 {
+        result + RAND_M
+    } else {
+        result
+    }
+}
+
+/// The selector and the gradients of the reference code for a seed, as the
+/// shader reads them: 256 selector entries as bits, then 256 gradients of the
+/// x components of the four channels and then their y components.
+fn lattice(seed: i32) -> Vec<f32> {
+    let mut state = setup_seed(i64::from(seed));
+    let mut next = || {
+        state = random(state);
+        state
+    };
+    let mut component = || ((next() % (2 * LATTICE as i64)) - LATTICE as i64) as f64 / LATTICE as f64;
+    let mut gradients = vec![[0.0f32; 8]; LATTICE];
+    for channel in 0..4 {
+        for gradient in &mut gradients {
+            let (x, y) = (component(), component());
+            let length = (x * x + y * y).sqrt();
+            let (x, y) = if length > 0.0 { (x / length, y / length) } else { (x, y) };
+            gradient[channel] = x as f32;
+            gradient[channel + 4] = y as f32;
+        }
+    }
+    let mut selector: Vec<u8> = (0..=255u8).collect();
+    for i in (1..LATTICE).rev() {
+        let j = (next() % LATTICE as i64) as usize;
+        selector.swap(i, j);
+    }
+    let mut out: Vec<f32> = selector.iter().map(|s| f32::from_bits(u32::from(*s))).collect();
+    out.extend(gradients.iter().flatten());
+    out
+}
+
+#[derive(Clone, Copy)]
+struct Stitch {
+    width: i64,
+    height: i64,
+    wrap_x: i64,
+    wrap_y: i64,
+}
+
+/// The frequency, next to the one given, that fits a whole number of cycles in `size`.
+fn stitch_frequency(frequency: f64, size: f64) -> f64 {
+    if frequency == 0.0 {
+        return frequency;
+    }
+    let low = (size * frequency).floor() / size;
+    let high = (size * frequency).ceil() / size;
+    if frequency / low < high / frequency {
+        low
+    } else {
+        high
+    }
+}
+
+/// The lattice and the stitch values of every octave for the shader, the
+/// frequencies after stitching, and whether the noise is stitched.
+fn noise_tables(seed: i32, octaves: usize, frequency: (f64, f64), origin: (f64, f64), tile: Option<(i64, i64, i64, i64)>) -> (Vec<f32>, (f64, f64), bool) {
+    let mut data = lattice(seed);
+    let mut frequency = frequency;
+    let mut stitched = false;
+    let mut per_octave = vec![[0i32; 4]; MAX_OCTAVES as usize];
+    if let Some((x0, y0, x1, y1)) = tile {
+        let (w, h) = ((x1 - x0) as f64, (y1 - y0) as f64);
+        if w > 0.0 && h > 0.0 {
+            stitched = true;
+            frequency = (stitch_frequency(frequency.0.abs(), w), stitch_frequency(frequency.1.abs(), h));
+            let start_x = (x0 as f64 - origin.0) * frequency.0;
+            let start_y = (y0 as f64 - origin.1) * frequency.1;
+            let (width, height) = ((w * frequency.0 + 0.5) as i64, (h * frequency.1 + 0.5) as i64);
+            let mut stitch = Stitch { width, height, wrap_x: (start_x + PERLIN_N + width as f64) as i64, wrap_y: (start_y + PERLIN_N + height as f64) as i64 };
+            for slot in per_octave.iter_mut().take(octaves) {
+                *slot = [stitch.width as i32, stitch.height as i32, stitch.wrap_x as i32, stitch.wrap_y as i32];
+                stitch = Stitch {
+                    width: stitch.width.wrapping_mul(2),
+                    height: stitch.height.wrapping_mul(2),
+                    wrap_x: stitch.wrap_x.wrapping_mul(2).wrapping_sub(PERLIN_N as i64),
+                    wrap_y: stitch.wrap_y.wrapping_mul(2).wrapping_sub(PERLIN_N as i64),
+                };
+            }
+        }
+    }
+    data.extend(per_octave.iter().flatten().map(|v| f32::from_bits(*v as u32)));
+    (data, frequency, stitched)
+}
+
+/// The pixels a region touches, from the floor of its start to the ceil of its
+/// end. Not cut to the buffer.
+fn covered_pixels(region: FilterRegion) -> (i64, i64, i64, i64) {
+    (region.x.floor() as i64, region.y.floor() as i64, (region.x + region.width).ceil() as i64, (region.y + region.height).ceil() as i64)
+}
+
+// ---- lighting ---------------------------------------------------------------
+
+fn to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The lighting of a node as the constants the shader reads.
+#[allow(clippy::too_many_arguments)]
+fn light_params(p: &mut Params, reflection: &Reflection, light: &LightSource, surface_scale: f64, color: Color, scale: (f64, f64), origin: (f64, f64), linear: bool) {
+    match *reflection {
+        Reflection::Diffuse { constant } => {
+            p.i0[0] = 0;
+            p.f[0][0] = constant as f32;
+        }
+        Reflection::Specular { constant, exponent } => {
+            p.i0[0] = 1;
+            p.f[0][0] = constant as f32;
+            p.f[0][1] = exponent as f32;
+        }
+    }
+    p.f[0][2] = surface_scale as f32;
+    match *light {
+        LightSource::Distant { azimuth, elevation } => {
+            let (azimuth, elevation) = ((azimuth as f32).to_radians(), (elevation as f32).to_radians());
+            p.i0[1] = 0;
+            p.f[3] = [azimuth.cos() * elevation.cos(), azimuth.sin() * elevation.cos(), elevation.sin(), 0.0];
+        }
+        LightSource::Point { x, y, z } => {
+            p.i0[1] = 1;
+            p.f[4] = [x as f32, y as f32, z as f32, 0.0];
+        }
+        LightSource::Spot { x, y, z, at_x, at_y, at_z, focus, cone } => {
+            let axis = [(at_x - x) as f32, (at_y - y) as f32, (at_z - z) as f32];
+            let length = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
+            p.i0[1] = 2;
+            p.i0[2] = i32::from(cone.is_some());
+            p.f[4] = [x as f32, y as f32, z as f32, 0.0];
+            // A light that points at itself has no direction and lights nothing.
+            let d = if length == 0.0 { [0.0; 3] } else { axis.map(|v| v / length) };
+            p.f[3] = [d[0], d[1], d[2], 0.0];
+            p.f[0][3] = focus as f32;
+            p.f[1][3] = cone.map_or(0.0, |angle| (angle as f32).to_radians().cos());
+        }
+    }
+    let channel = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if linear {
+            to_linear(c)
+        } else {
+            c
+        }
+    };
+    p.f[1][0] = channel(color.r);
+    p.f[1][1] = channel(color.g);
+    p.f[1][2] = channel(color.b);
+    // Each pixel is lit at its corner with the smallest coordinates in the layer.
+    p.f[2] = [scale.0 as f32, scale.1 as f32, origin.0 as f32 - if scale.0 < 0.0 { 1.0 } else { 0.0 }, origin.1 as f32 - if scale.1 < 0.0 { 1.0 } else { 0.0 }];
 }
 
 #[cfg(test)]
@@ -697,11 +890,46 @@ mod tests {
     }
 
     #[test]
-    fn a_graph_with_noise_or_lighting_is_left_out_and_an_invalid_one_too() {
-        let noise = FilterGraph {
-            nodes: vec![FilterNode::new(FilterOp::Turbulence { fractal: false, base_x: 0.05, base_y: 0.05, octaves: 2, seed: 1, stitch: false, origin: (0.0, 0.0) })],
-        };
-        assert!(!GpuFilterGraph::supports(&noise));
-        assert!(GpuFilterGraph::supports(&one(FilterOp::Offset { input: FilterInput::SourceGraphic, dx: 1.0, dy: 1.0 }, false)));
+    fn turbulence_matches_the_cpu() {
+        for (fractal, octaves, seed, linear) in [(false, 1, 3, false), (true, 2, 7, false), (false, 3, 11, true), (true, 4, 5, true)] {
+            let op = FilterOp::Turbulence { fractal, base_x: 0.06, base_y: 0.09, octaves, seed, stitch: false, origin: (0.0, 0.0) };
+            check(&format!("turbulence fractal {fractal} octaves {octaves} seed {seed} linear {linear}"), one(op, linear), 3, 0.2);
+        }
+        let region = FilterRegion { x: 5.0, y: 4.0, width: 30.0, height: 26.0 };
+        let stitched = FilterNode { op: FilterOp::Turbulence { fractal: false, base_x: 0.083, base_y: 0.071, octaves: 2, seed: 4, stitch: true, origin: (0.0, 0.0) }, region: Some(region), linear: false };
+        check("stitched turbulence in a region", FilterGraph { nodes: vec![stitched] }, 3, 0.2);
+        let moved = FilterOp::Turbulence { fractal: true, base_x: 0.05, base_y: 0.05, octaves: 2, seed: 9, stitch: false, origin: (-7.0, 3.5) };
+        check("turbulence with an origin", one(moved, false), 3, 0.2);
+        let seeded_zero = FilterOp::Turbulence { fractal: true, base_x: 0.1, base_y: 0.1, octaves: 1, seed: 0, stitch: false, origin: (0.0, 0.0) };
+        check("turbulence with seed zero", one(seeded_zero, false), 3, 0.2);
+    }
+
+    #[test]
+    fn lighting_matches_the_cpu() {
+        let white = Color::rgb(255, 255, 255);
+        let amber = Color::rgb(255, 190, 60);
+        let diffuse = Reflection::Diffuse { constant: 1.0 };
+        let specular = Reflection::Specular { constant: 1.2, exponent: 12.0 };
+        let lights = [
+            ("distant", LightSource::Distant { azimuth: 35.0, elevation: 40.0 }),
+            ("point", LightSource::Point { x: 14.0, y: 10.0, z: 18.0 }),
+            ("spot", LightSource::Spot { x: 10.0, y: 6.0, z: 30.0, at_x: 26.0, at_y: 26.0, at_z: 0.0, focus: 2.0, cone: None }),
+            ("spot with a cone", LightSource::Spot { x: 10.0, y: 6.0, z: 30.0, at_x: 26.0, at_y: 26.0, at_z: 0.0, focus: 1.0, cone: Some(28.0) }),
+        ];
+        for (name, light) in lights {
+            for (model, reflection) in [("diffuse", diffuse), ("specular", specular)] {
+                for linear in [false, true] {
+                    let op = FilterOp::Lighting { input: FilterInput::SourceGraphic, reflection, surface_scale: 3.0, light, color: if linear { amber } else { white }, scale: (1.0, 1.0), origin: (0.0, 0.0) };
+                    check(&format!("{model} {name} light, linear {linear}"), one(op, linear), 4, 0.3);
+                }
+            }
+        }
+        let op = FilterOp::Lighting { input: FilterInput::SourceGraphic, reflection: specular, surface_scale: 2.0, light: LightSource::Point { x: 20.0, y: 12.0, z: 15.0 }, color: white, scale: (-1.5, 2.0), origin: (4.0, -3.0) };
+        check("lighting with a flipped scale", one(op, false), 4, 0.3);
+        let region = FilterRegion { x: 6.0, y: 5.0, width: 28.0, height: 24.0 };
+        let cut = FilterNode { op: FilterOp::Lighting { input: FilterInput::SourceGraphic, reflection: diffuse, surface_scale: 4.0, light: LightSource::Distant { azimuth: 200.0, elevation: 55.0 }, color: white, scale: (1.0, 1.0), origin: (0.0, 0.0) }, region: Some(region), linear: false };
+        check("lighting in a region", FilterGraph { nodes: vec![cut] }, 4, 0.3);
+        let spot_at_itself = FilterOp::Lighting { input: FilterInput::SourceGraphic, reflection: diffuse, surface_scale: 2.0, light: LightSource::Spot { x: 8.0, y: 8.0, z: 8.0, at_x: 8.0, at_y: 8.0, at_z: 8.0, focus: 1.0, cone: None }, color: white, scale: (1.0, 1.0), origin: (0.0, 0.0) };
+        check("a spot that points at itself", one(spot_at_itself, false), 4, 0.3);
     }
 }

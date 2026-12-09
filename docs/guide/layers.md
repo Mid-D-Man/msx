@@ -105,7 +105,7 @@ A `color_matrix` is the 4x5 matrix of `feColorMatrix`, row major. The four rows 
 
 ### Filter graph
 
-A `graph` effect is the form of an SVG `<filter>` that a chain of effects cannot say: named results, two inputs, a flood, a composite, a merge, a blend, a component transfer, noise, a displacement, lighting and regions of their own. It holds a list of nodes, and the result of the last node replaces the layer. Wire version 3. The CPU and SVG renderers draw it. The GPU renderer draws every node except `turbulence` and `lighting`, and leaves out a graph that holds one of those (see [The GPU filter graph](rendering-backends.md#the-gpu-filter-graph)).
+A `graph` effect is the form of an SVG `<filter>` that a chain of effects cannot say: named results, two inputs, a flood, a composite, a merge, a blend, a component transfer, noise, a displacement, lighting and regions of their own. It holds a list of nodes, and the result of the last node replaces the layer. Wire version 3. The CPU and SVG renderers draw it. The GPU renderer draws every node (see [The GPU filter graph](rendering-backends.md#the-gpu-filter-graph)).
 
 ```
 { type = "graph", nodes = [

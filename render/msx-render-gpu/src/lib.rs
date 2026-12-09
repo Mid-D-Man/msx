@@ -930,10 +930,9 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         assert!(t.get_pixel(12, 10)[0] <= 1 && t.get_pixel(8, 10)[0] >= 254);
     }
 
-    /// A flood node covers the layer on the GPU path, and a graph with noise or lighting, which
-    /// has no GPU version yet, is left out so the layer shows as if it had none.
+    /// A flood node covers the layer on the GPU path.
     #[test]
-    fn layer_filter_graph_runs_and_one_without_a_gpu_version_is_left_out_if_a_gpu_adapter_is_available() {
+    fn layer_filter_graph_runs_if_a_gpu_adapter_is_available() {
         let Ok(renderer) = GpuRenderer::new() else {
             eprintln!("skipping: no GPU adapter available in this environment");
             return;
@@ -944,12 +943,6 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         let t = render_effect_layer(&renderer, 0.0, 0.0, 10.0, 20.0, Color::rgb(255, 0, 0), vec![msx_ast::Effect::Graph(flood)]);
         let inside = t.get_pixel(4, 10);
         assert!(inside[1] >= 253 && inside[0] <= 2, "the flood replaces the layer, got {inside:?}");
-        let noise = msx_ast::FilterGraph {
-            nodes: vec![msx_ast::FilterNode::new(msx_ast::FilterOp::Turbulence { fractal: false, base_x: 0.05, base_y: 0.05, octaves: 1, seed: 0, stitch: false, origin: (0.0, 0.0) })],
-        };
-        let t = render_effect_layer(&renderer, 0.0, 0.0, 10.0, 20.0, Color::rgb(255, 0, 0), vec![msx_ast::Effect::Graph(noise)]);
-        let inside = t.get_pixel(4, 10);
-        assert!(inside[0] >= 253 && inside[1] <= 2, "the layer is drawn as it is, got {inside:?}");
     }
 
     fn clip_rect(x: f64, y: f64, w: f64, h: f64, color: Color) -> Element {

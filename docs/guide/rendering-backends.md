@@ -25,7 +25,7 @@ The CPU renderer rasterizes with `tiny-skia`, and evaluates signed distance fiel
 | Signed distance fields | omitted | yes | yes |
 | Gaussian splats | approximated | yes | yes |
 | Layer opacity and blend modes | yes, see below | yes | yes |
-| Layer effects | all eight | all eight | `blur`, `blur_xy`, `color_matrix` and `graph` without noise and lighting |
+| Layer effects | all eight | all eight | `blur`, `blur_xy`, `color_matrix` and `graph` |
 | Layer `clip` | not enforced | not documented | not documented |
 | Layer `clip_path` | `clipPath` element | antialiased mask | mask texture, hard edges |
 | Layer `mask` | `mask` element | buffer scaled by luminance or alpha | texture multiplied by luminance or alpha |
@@ -57,7 +57,7 @@ Where a gradient is not interpolated, the paint is the average of its stops. Tha
 - Text is drawn from the same embedded Noto Sans outlines as on the CPU renderer. Shape and text edges are not antialiased.
 - A shader fill runs for real on shapes, SDF nodes, splats and shapes inside layers. Shader strokes fall back to the flat color, and a shape's `opacity` is not multiplied into the shader output.
 - When the shader file cannot be read, the GPU renderer paints `fallback_color` and prints a line on the standard error stream.
-- Layers composite in an isolated buffer with all twelve blend modes, and `blur`, `blur_xy`, `color_matrix` and `graph` are the effects implemented. The shadows and the glows are skipped, and so is a `graph` that holds `turbulence` or `lighting`.
+- Layers composite in an isolated buffer with all twelve blend modes, and `blur`, `blur_xy`, `color_matrix` and `graph` are the effects implemented. The shadows and the glows are skipped.
 - A caller that cannot block, which means a browser, uses `GpuRenderer::new_async` or `GpuRenderer::from_device` to build the renderer, and `render_to_frame` to draw into a texture that stays on the GPU. `render_with_shader_dir` is `render_to_frame` followed by a read back. `register_shader_source` hands the renderer the WGSL of a shader by path, and it is consulted before the file system, because a browser has no files. See [Browser package](browser.md#webgpu).
 - A machine with no adapter gets a clear error from the CLI and not a crash.
 
@@ -76,9 +76,12 @@ The order of the nodes, the color space of each node, the regions, and what a no
 - `convolve_matrix` and `component_transfer` read their kernel and tables from a storage buffer.
 - `displacement_map` rounds half away from zero, as Rust does, because WGSL `round` goes to even.
 
-A graph that holds `turbulence` or `lighting` is left out and the layer shows as if it had no graph, as before. An empty graph, or one that does not validate, is left out the same way.
+- `turbulence` builds the lattice of the reference code on the CPU, from the seed, and gives the shader the selector, the gradients and the stitch values of each octave in the storage buffer. The shader sums the octaves per pixel. The cell is read as 4096 plus the floor and the offset as what is left, so the 4096 does not cost the offset any bits in `f32`. The stitch values go through `i32`, so a stitched noise with more than about 18 octaves can differ from the CPU renderer.
+- `lighting` reads the alpha of its input as a height map. The Sobel normals use the edge kernels of the node rectangle, as the CPU renderer does, and the light, the reflection model and the cone anti-aliasing are those of `filter_lighting.rs`, with the constants made on the CPU.
 
-The tests in `filter_graph.rs` draw the same scene through the CPU renderer and the GPU renderer and compare every pixel. The scene is two rectangles on whole pixels, so the two renderers draw the same layer and only the filter differs. Flood, offset, color matrix, component transfer, composite (all six operators), blend, merge, morphology, tile and displacement match within 6 levels. A box blur kernel matches within 2 levels. A blur matches within 40 levels at the worst pixel and 3 on average, from the box approximation. A sharpening kernel matches within 26 levels, because its gain of up to 9 multiplies the one level by which the two renderers draw the layer itself.
+An empty graph, or one that does not validate, is left out and the layer shows as if it had no graph.
+
+The tests in `filter_graph.rs` draw the same scene through the CPU renderer and the GPU renderer and compare every pixel. The scene is two rectangles on whole pixels, so the two renderers draw the same layer and only the filter differs. Flood, offset, color matrix, component transfer, composite (all six operators), blend, merge, morphology, tile and displacement match within 6 levels. Turbulence (both kinds, one to four octaves, stitched in a region, with an origin, seed 0) matches within 3, and lighting (diffuse and specular under distant, point, spot and cone lights, in both color spaces, with a flipped scale, in a region, and with a spot that points at itself) within 4. A box blur kernel matches within 2 levels. A blur matches within 40 levels at the worst pixel and 3 on average, from the box approximation. A sharpening kernel matches within 26 levels, because its gain of up to 9 multiplies the one level by which the two renderers draw the layer itself.
 
 ## Choosing a renderer
 

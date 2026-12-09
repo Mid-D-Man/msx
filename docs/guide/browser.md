@@ -76,7 +76,7 @@ A scene names its shaders by `source_ref`, a path relative to the `.msx` file, a
 
 A canvas that has given out a WebGPU context cannot give a 2D context, so the code that falls back to the CPU needs a new canvas. `<msx-view renderer="gpu">` does that and fires `msx-fallback` with the reason. Code that uses `MsxGpu` directly does the same by hand.
 
-The GPU filter graph (see [The GPU filter graph](rendering-backends.md#the-gpu-filter-graph)) runs in the browser too, except for `turbulence` and `lighting`, which no GPU path has yet.
+The GPU filter graph (see [The GPU filter graph](rendering-backends.md#the-gpu-filter-graph)) runs in the browser too, with every node.
 
 ## Testing
 
@@ -89,4 +89,4 @@ The GPU filter graph (see [The GPU filter graph](rendering-backends.md#the-gpu-f
 - The package is not published to npm. The version follows the workspace.
 - The WebGPU path has never run in a browser. It builds, and the pieces it uses are tested natively, but surface creation, the format choice and the copy to the canvas are untried. If `MsxGpu.create` fails, the element falls back to the CPU canvas.
 - The WebGPU backend of wgpu needs the `web_sys_unstable_apis` cfg, which `scripts/web/build.sh` sets in `RUSTFLAGS`.
-- A worker based renderer and `turbulence` and `lighting` on the GPU are open.
+- A worker based renderer is open.
