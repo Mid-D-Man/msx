@@ -164,10 +164,7 @@ fn decode_command(tag: u8, data: &[u8], cursor: &mut usize) -> io::Result<PathCo
             }
         }
         CMD_CLOSE => PathCommand::ClosePath,
-        other => return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("unknown path command tag 0x{:02x}", other),
-        )),
+        other => return Err(crate::frame::unknown(format!("unknown path command tag 0x{:02x}", other))),
     })
 }
 

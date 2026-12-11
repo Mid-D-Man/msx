@@ -116,7 +116,6 @@ The style channels cannot go on a wrapper, because a group's style is not inheri
 - A channel that never leaves its static value gets no track, so a color change that only moves red is one track.
 - A shape that builds to more than one element (markers, or a paint order that separates fill and stroke) is reported, and the static frame is drawn.
 - A `stroke-width` below 0 or a length with a unit other than `px` is not read. `animateColor` is read as `animate`.
-- An animated file is binary version 3.
 
 ### CSS animations
 

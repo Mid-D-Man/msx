@@ -45,11 +45,12 @@ impl MsxScene {
         Ok(MsxScene { scene, warnings: Vec::new() })
     }
 
-    /// Decodes a compiled scene, the bytes `msx compile` writes.
+    /// Decodes a compiled scene, the bytes `msx compile` writes. Records this
+    /// reader skipped because it does not know them are in `warnings`.
     #[wasm_bindgen(js_name = fromBinary)]
     pub fn from_binary(bytes: &[u8]) -> Result<MsxScene, JsValue> {
-        let scene = msx::decode(bytes).map_err(js_err)?;
-        Ok(MsxScene { scene, warnings: Vec::new() })
+        let (scene, warnings) = msx::decode_reporting(bytes).map_err(js_err)?;
+        Ok(MsxScene { scene, warnings })
     }
 
     /// Imports an SVG document. What the importer could not express is in

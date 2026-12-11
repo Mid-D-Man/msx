@@ -1236,8 +1236,8 @@ mod tests {
     }
 
     fn id_of_run<'a>(op: &PaintOp<'a>) -> &'a [Element] {
-        match op {
-            PaintOp::Run(r) => *r,
+        match *op {
+            PaintOp::Run(r) => r,
             _ => panic!("expected Run"),
         }
     }

@@ -522,7 +522,7 @@ MSX source supports DixScript interpolated strings for parametric paths:
 | Offset | Size | Field | Type | Notes |
 |---|---|---|---|---|
 | 0 | 4 | magic | `[u8; 4]` | `0x4D 0x53 0x58 0x00` — "MSX\0" |
-| 4 | 1 | version | `u8` | `2` or `3`. A file carries the lowest version that can hold its content, so a scene that uses nothing newer is written as `2`. `3` marks the style extension block (see "Style Block"), the gradient tags `0x13` and `0x14` and the text-on-path tag `0x15`. A reader accepts `2` to `3` and refuses anything else. Bumped when bytes an old decoder would misread are added; new tags and flags that an old decoder never meets or safely ignores (Image/Audio, the animations flag below) do **not** bump it. See "Wire-format versioning" below. |
+| 4 | 1 | version | `u8` | `4`, the version of MSX 1.0. Writers write `4`. A reader accepts `2` to `4` and refuses anything else. Version 4 is the first whose records carry their byte length; versions 2 and 3 have none and are still read. See "Records and versioning" below. |
 | 5 | 1 | compress | `u8` | `0`=none `1`=mbfa |
 | 6 | 1 | flags | `u8` | bit0=has_viewbox bit1=has_metadata bit2=has_defs bit3=has_animations |
 | 7 | 1 | reserved | `u8` | zero |
@@ -533,16 +533,38 @@ MSX source supports DixScript interpolated strings for parametric paths:
 | 24 | 4 | def_count | `u32 LE` | def count (gradients, shaders, audio) |
 | 28 | 4 | reserved | `[u8; 4]` | zeros |
 
-#### Wire-format versioning
+#### Records and versioning
 
-New tags/flags are added additively wherever the decoder can either dispatch on the tag itself (a new element/def tag an old decoder simply never emits or reads) or gate a whole optional section behind a flag bit an old decoder never checks. Both of those degrade **gracefully** on version mismatch rather than crashing — an old decoder either never encounters the new tag at all (the file simply doesn't use the feature it postdates), or, for a flag-gated section like animations, silently doesn't read past where it always stopped, same "silently drops what it doesn't know about" behavior as before that section existed, not a new failure mode. Only changes to tags an old decoder actively dispatches on and would now misinterpret bump `version`.
+From version 4, the version of MSX 1.0, every def, element, layer effect and animation track is a record that carries its byte length:
 
-A change that alters the bytes of something an old decoder does read, such as the style block, is gated differently: the encoder writes the lowest version that holds the scene. A scene that uses none of the new fields is written as version 2, byte for byte as before, and still opens in a version 2 reader. A scene that uses one is written as version 3, which a version 2 reader refuses at the header with a clear error instead of misreading the bytes that follow. The versions are:
+```
+def, element, layer effect:  [u8 tag] [u32 length] [body, length bytes]
+animation track:             [u32 length] [body, length bytes]
+```
+
+The body is what versions 2 and 3 write after the tag, and for a track the whole track. A record inside another record, such as a group child or a layer effect, counts toward the length of the outer one.
+
+A reader handles each record in this way:
+
+- It reads the body. When the body ends before the length does, the reader skips the rest. A later version may add fields at the end of a body, and an older reader ignores them.
+- When the body holds a value the reader does not know, such as a new tag, filter op, animated property, paint kind, transform kind or flag bit, the reader skips the whole record and reports it. The rest of the scene decodes as written.
+- When the body runs past its length, or the length runs past the end of the data, the file is damaged and the reader refuses it.
+
+The skip applies to the innermost record that holds the unknown value: an unknown filter op drops that one layer effect, and an unknown element inside a group drops that one child. The counts in the header and in a group or layer stay the counts written, so a reader that skipped records holds fewer items than the counts say.
+
+Changes after 1.0 follow these rules:
+
+- New element, def and effect tags, filter ops, animated properties and fields at the end of a body need no new version. A 1.0 reader skips what it does not know.
+- A new optional section goes after the animation section, behind a header flag bit that is not used yet. A reader ignores flag bits it does not know and the bytes after the last section it reads.
+- A change to the meaning of bytes a 1.0 reader already reads needs a new version, and a reader refuses a version newer than it knows.
+
+Versions 2 and 3 have no record lengths, so a reader cannot find where such a record ends. It reads them as before and refuses a value it does not know. Each version added:
 
 | Version | Adds |
 |---|---|
 | 2 | `Sdf`, `Splat`, `Layer` and `ConicGradient` tags |
 | 3 | The style extension block: `fill_opacity`, `stroke_opacity`, `dominant_baseline`, `letter_spacing`, `word_spacing`, `text_decoration`, `font_style` and `writing_mode`. Gradient `units`, `spread`, `transform` and, for a radial gradient, `fr`, in tags `0x13` and `0x14`. The ten animation style channels, `property` bytes 7 to 16, and the eleven geometry channels, bytes 17 to 27. The layer effects `BlurXY`, `ColorMatrix` and `Graph`, effect tags `0x05`, `0x06` and `0x07`. A text on a path, element tag `0x15` |
+| 4 | Record lengths on defs, elements, layer effects and animation tracks. Unknown values inside a record skip that record. The tags, fields and flags are those of version 3 |
 
 ### Payload Layout (after header; optionally MBFA-compressed as a unit)
 
@@ -585,12 +607,13 @@ The `TAG_END` sentinel is always written after the element stream, regardless of
 | `0x15` | Text on a path | wire version 3 |
 | `0xFF` | End sentinel | v0.1 |
 
-("Since" tracks when each tag was added to `tags.rs`, not the file-header `version` byte — see "Wire-format versioning" above for why those two numbers don't move together.)
+("Since" tracks when each tag was added to `tags.rs`, not the file-header `version` byte — see "Records and versioning" above for why those two numbers don't move together.)
 
 ### Element Wire Format
 
 ```
 [u8  tag]
+[u32 length]          version 4 and later: the byte count of the rest of the record
 [u8  id_flags]        bit0 = has_id   bit1 = has_transform
 [u16 id_str_idx]      (only if id_flags.bit0)
 [transform block]     (only if id_flags.bit1)
@@ -681,7 +704,7 @@ A recursive node graph — combinators recurse into their own child node(s) inli
 #### Effect encoding
 
 ```
-[u8 tag]
+[u8 tag] [u32 length, version 4 and later]
   0x00  Blur          [f32 radius]
   0x01  DropShadow    [f32 offset_x offset_y blur_radius] [u8 r g b a color] [f32 opacity]
   0x02  InnerShadow   [f32 offset_x offset_y blur_radius] [u8 r g b a color] [f32 opacity]
@@ -714,7 +737,7 @@ A recursive node graph — combinators recurse into their own child node(s) inli
 ```
 
 A `Graph` is a list of primitives where each reads the layer pixels or the result of an earlier one, and the result of the last one replaces the layer. A node can read only nodes before it. The reader refuses a graph with more than 256 nodes, a node that reads a later one, a merge of more than 64 inputs, a transfer table of more than 1024 values, a region without area and a number that is not finite. `Flood` fills its region with the color and its alpha is the flood opacity. `Composite` takes the first input as `in` and the second as `in2`, and `Blend` draws the first input over the second. A node works on linear light when its `linear` flag is set. It converts what it reads to that space first, except for `Flood` and `Offset`, which keep the space of what they hold. A region clears everything outside it. The graph is in the units of the layer and follows its transform. A convolve matrix of more than 1024 values, a kernel that does not hold `columns * rows` values, a divisor of zero, a target outside the kernel and a negative morphology radius are refused the same way.
-`ColorMatrix` holds a 4x5 matrix row major: the rows give the new red, green, blue and alpha, and the columns weigh the old red, green, blue, alpha and a constant. It works on straight (not premultiplied) channels in 0 to 1 and the results are held to 0 to 1. With the `linear` flag the red, green and blue go through linear light for the matrix and back. A file with either new effect is written as version 3.
+`ColorMatrix` holds a 4x5 matrix row major: the rows give the new red, green, blue and alpha, and the columns weigh the old red, green, blue, alpha and a constant. It works on straight (not premultiplied) channels in 0 to 1 and the results are held to 0 to 1. With the `linear` flag the red, green and blue go through linear light for the matrix and back. Both effects need version 3 or later.
 
 `Morphology` takes the smallest (erode) or the largest (dilate) premultiplied value of each channel in a window of `2 * ceil(r)` pixels per axis, from `ceil(r)` before the pixel to `ceil(r) - 1` after it. A radius of zero or less leaves its axis alone, and a window that reaches past the region covers all of the line. The work stays inside the region of the node, and what lies outside it counts for nothing. `Tile` repeats the region of the node it reads over the whole layer, and an input without a region is the whole layer, which tiles to itself. `ConvolveMatrix` sums the kernel, turned half a turn as in a convolution, times the neighbors, divides by `divisor` and adds `bias`, with the kernel cell `target_x`, `target_y` on the pixel. The edge mode decides what lies beyond the region of the node: the nearest pixel, the region repeated, or transparent black. With `preserve_alpha` the alpha is kept and the colors are convolved on straight values.
 
@@ -739,7 +762,7 @@ A `Graph` is a list of primitives where each reads the layer pixels or the resul
 | 16 | Saturation | 17 | Color |
 | 18 | Luminosity | 19 | PlusLighter |
 
-A decoder that does not know a byte reads it as `Normal`, so files that use bytes 13 to 19 still open in older readers and draw those layers without blending. The version byte stays at 2.
+A decoder that does not know a byte reads it as `Normal`, so files that use bytes 13 to 19 still open in older readers and draw those layers without blending.
 
 ### Animation Section
 
@@ -750,6 +773,7 @@ Only present when header `flags.bit3` (has_animations) is set — gated on wheth
 [u8  loop_mode]            0=Once  1=Loop  2=PingPong  (#[default] = Once)
 [u16 track_count]
   track:
+    [u32 length]                // version 4 and later: the byte count of the rest of the track
     [u16 target_id_str_idx]     // through the shared string pool
     [u8  property]              // AnimatedProperty discriminant
     [u16 keyframe_count]
@@ -778,7 +802,7 @@ The `property` byte is the `AnimatedProperty` discriminant:
 | 22 to 25 | `x1`, `y1`, `x2`, `y2` | user units | 3 |
 | 26, 27 | `dash_array_0`, `dash_array_1` | user units, 0 or more | 3 |
 
-The track layout does not change for the style channels. A scene with a track on one of bytes 7 to 27 is written as version 3, and a version 2 reader refuses it at the header. A scene whose tracks all use bytes 0 to 6 stays version 2. The style channels replace the value on the shape and do not combine with it, the Style channels section of the Keyframe animation guide explains the rules.
+The track layout does not change for the style channels. Bytes 7 to 27 need version 3 or later. A version 4 reader that meets a byte it does not know skips that track. The style channels replace the value on the shape and do not combine with it, the Style channels section of the Keyframe animation guide explains the rules.
 
 `target_id` goes through the shared string pool rather than being inlined — several properties on the same element each get their own track, so the same id repeats often enough that pool dedup is worth it, same reasoning as `MediaSource::FileRef` paths.
 

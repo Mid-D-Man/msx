@@ -20,6 +20,11 @@
 //! text on a path, spread methods other than pad, and a few gradient
 //! transforms.
 
+// chunks_exact keeps the crate below the Rust version where as_chunks is
+// stable. Older clippy versions do not know the lint name.
+#![allow(unknown_lints)]
+#![allow(clippy::chunks_exact_to_as_chunks)]
+
 mod anim;
 mod animate;
 mod color_matrix;
@@ -673,7 +678,7 @@ fn viewbox_transform(vb: Option<&[f64]>, par: &str, w: f64, h: f64) -> Option<Tr
     let slice = words.next() == Some("slice");
     let (sx, sy) = (w / vw, h / vh);
     if align == "none" {
-        return compose(vec![translate(-vx * sx, -vy * sy), Some(Transform::Scale { x: sx, y: sy }).filter(|_| sx != 1.0 || sy != 1.0)]);
+        return compose(vec![translate(-vx * sx, -vy * sy), (sx != 1.0 || sy != 1.0).then_some(Transform::Scale { x: sx, y: sy })]);
     }
     let s = if slice { sx.max(sy) } else { sx.min(sy) };
     let frac = |part: &str, min: &str, max: &str| {
@@ -688,7 +693,7 @@ fn viewbox_transform(vb: Option<&[f64]>, par: &str, w: f64, h: f64) -> Option<Tr
     let (fx, fy) = if align.len() == 8 { (frac(&align[..4], "xMin", "xMax"), frac(&align[4..], "YMin", "YMax")) } else { (0.5, 0.5) };
     let tx = -vx * s + fx * (w - vw * s);
     let ty = -vy * s + fy * (h - vh * s);
-    compose(vec![translate(tx, ty), Some(Transform::Scale { x: s, y: s }).filter(|_| s != 1.0)])
+    compose(vec![translate(tx, ty), (s != 1.0).then_some(Transform::Scale { x: s, y: s })])
 }
 
 /// Path data from commands, at full precision, with explicit separators.

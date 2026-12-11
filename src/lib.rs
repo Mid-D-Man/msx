@@ -20,6 +20,6 @@
 //! this again unless it's disabled or reconfigured for this repo.
 
 pub use msx_ast::Scene;
-pub use msx_binary::{compile, decode};
+pub use msx_binary::{compile, decode, decode_reporting};
 pub use msx_parser::parse_scene;
 pub use msx_render_svg::render;

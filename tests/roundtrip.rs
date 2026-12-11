@@ -898,7 +898,7 @@ fn roundtrip_letter_spacing_text_decoration_font_style_and_writing_mode() {
     check_roundtrip("text_style_v3", TEXT_STYLE_SOURCE);
     let scene = parse_scene(TEXT_STYLE_SOURCE).unwrap();
     let data = compile(&scene, true).unwrap();
-    assert_eq!(data[4], 3, "the text style fields need wire version 3");
+    assert_eq!(data[4], msx_binary::VERSION);
     let svg = render(&decode(&data).unwrap());
     assert!(svg.contains("letter-spacing=\"3\""), "{svg}");
     assert!(svg.contains("word-spacing=\"8\""), "{svg}");
@@ -926,7 +926,7 @@ fn roundtrip_text_on_a_path() {
     check_roundtrip("text_path_v3", TEXT_PATH_SOURCE);
     let scene = parse_scene(TEXT_PATH_SOURCE).unwrap();
     let data = compile(&scene, true).unwrap();
-    assert_eq!(data[4], 3, "a text on a path needs wire version 3");
+    assert_eq!(data[4], msx_binary::VERSION);
     let back = decode(&data).unwrap();
     let (Element::Text(a), Element::Text(b)) = (&scene.elements[0], &back.elements[0]) else { panic!("text first") };
     assert_eq!(a.path, b.path);
@@ -938,17 +938,18 @@ fn roundtrip_text_on_a_path() {
 }
 
 #[test]
-fn a_text_without_a_path_is_still_written_as_version_2() {
+fn a_text_without_a_path_decodes_without_one() {
     let source = TEXT_PATH_SOURCE.replace(
         "      path = \"M 20 150 C 60 20 240 20 280 150\", start_offset = 12.5,\n",
         "",
     );
-    let data = compile(&parse_scene(&source).unwrap(), true).unwrap();
-    assert_eq!(data[4], 2);
+    let back = decode(&compile(&parse_scene(&source).unwrap(), true).unwrap()).unwrap();
+    let Element::Text(t) = &back.elements[0] else { panic!("text first") };
+    assert!(t.path.is_none());
 }
 
 #[test]
-fn a_scene_without_v3_fields_is_still_written_as_version_2() {
+fn every_scene_is_written_as_the_current_version() {
     let plain = parse_scene(r#"
 @CONFIG( version -> "1.0.0" )
 @DATA(
@@ -959,11 +960,11 @@ fn a_scene_without_v3_fields_is_still_written_as_version_2() {
 )
 "#).unwrap();
     for compress in [false, true] {
-        assert_eq!(compile(&plain, compress).unwrap()[4], 2, "compress={compress}");
+        assert_eq!(compile(&plain, compress).unwrap()[4], msx_binary::VERSION, "compress={compress}");
     }
     let v3 = parse_scene(V3_STYLE_SOURCE).unwrap();
     for compress in [false, true] {
-        assert_eq!(compile(&v3, compress).unwrap()[4], 3, "compress={compress}");
+        assert_eq!(compile(&v3, compress).unwrap()[4], msx_binary::VERSION, "compress={compress}");
     }
 }
 
@@ -995,7 +996,7 @@ fn roundtrip_gradient_units_spread_and_transform() {
     check_roundtrip("v3_gradient", V3_GRADIENT_SOURCE);
     let scene = parse_scene(V3_GRADIENT_SOURCE).unwrap();
     for compress in [false, true] {
-        assert_eq!(compile(&scene, compress).unwrap()[4], 3, "compress={compress}");
+        assert_eq!(compile(&scene, compress).unwrap()[4], msx_binary::VERSION, "compress={compress}");
     }
     let svg = render(&decode(&compile(&scene, true).unwrap()).unwrap());
     assert!(svg.contains("gradientUnits=\"userSpaceOnUse\""), "{svg}");
@@ -1030,13 +1031,12 @@ const V3_STYLE_TRACKS_SOURCE: &str = r#"
 "#;
 
 #[test]
-fn roundtrip_style_animation_channels_and_their_wire_version() {
+fn roundtrip_style_animation_channels() {
     check_roundtrip("v3_style_tracks", V3_STYLE_TRACKS_SOURCE);
     let scene_a = parse_scene(V3_STYLE_TRACKS_SOURCE).unwrap();
     assert_eq!(scene_a.animations.len(), 5);
     for compress in [false, true] {
         let binary = compile(&scene_a, compress).unwrap();
-        assert_eq!(binary[4], 3, "compress={compress}: a style channel needs version 3");
         let scene_b = decode(&binary).unwrap();
         assert_eq!(scene_a.animations.len(), scene_b.animations.len());
         for (ta, tb) in scene_a.animations.iter().zip(&scene_b.animations) {
@@ -1048,11 +1048,6 @@ fn roundtrip_style_animation_channels_and_their_wire_version() {
             }
         }
     }
-    // The same scene without the style tracks stays version 2.
-    let mut plain = scene_a.clone();
-    plain.animations.retain(|t| !t.property.is_style());
-    assert!(plain.animations.is_empty());
-    assert_eq!(compile(&plain, false).unwrap()[4], 2);
 }
 
 // ── Wire version 3: the filter graph ─────────────────────────────────────────
@@ -1087,12 +1082,11 @@ const V3_FILTER_GRAPH_SOURCE: &str = r#"
 "#;
 
 #[test]
-fn roundtrip_filter_graph_and_its_wire_version() {
+fn roundtrip_filter_graph() {
     check_roundtrip("v3_filter_graph", V3_FILTER_GRAPH_SOURCE);
     let scene_a = parse_scene(V3_FILTER_GRAPH_SOURCE).unwrap();
     for compress in [false, true] {
         let binary = compile(&scene_a, compress).unwrap();
-        assert_eq!(binary[4], 3, "compress={compress}: a filter graph needs version 3");
         let scene_b = decode(&binary).unwrap();
         let (Element::Layer(a), Element::Layer(b)) = (&scene_a.elements[0], &scene_b.elements[0]) else { panic!("a layer") };
         assert_eq!(a.effects.len(), 1);
@@ -1100,12 +1094,6 @@ fn roundtrip_filter_graph_and_its_wire_version() {
         assert_eq!(ga.nodes.len(), 9);
         assert_eq!(ga, gb, "every value in this graph is exact in f32");
     }
-    // The same layer without the graph stays version 2.
-    let mut plain = scene_a.clone();
-    if let Element::Layer(l) = &mut plain.elements[0] {
-        l.effects.clear();
-    }
-    assert_eq!(compile(&plain, false).unwrap()[4], 2);
 }
 
 #[test]

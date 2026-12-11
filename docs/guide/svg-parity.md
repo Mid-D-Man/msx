@@ -4,6 +4,10 @@ This page tracks how much of SVG an imported file keeps. A feature ends up in on
 
 Progress is measured with `scripts/svg-compare/`. The four set icon corpus (Feather, Bootstrap Icons, Simple Icons, Twemoji) matched 53 of 54 files at its last run, the last being close, and has not been rerun since. The last run of the resvg tests, at version 34 (filters at version 38), matched 919 of the 996 files in the shapes, painting, paint server, structure and masking tests: all 133 `shapes`, 296 of 319 `painting`, 154 of 172 `paint-servers`, 245 of 271 `structure` and 91 of 101 `masking`. Among them are all 21 `style` tests, all 42 `use` tests, all 21 `mix-blend-mode` tests, 49 of 56 `image` tests (the rest use GIF, WebP or compressed SVG), 49 of 56 `clipPath` tests, 40 of 43 `mask` tests and 29 of 40 `pattern` tests. Several more in these groups agree with `rsvg-convert` and not with the resvg picture. Of the 418 `filters` tests, 368 match, among them 49 of 51 lighting and light source tests (the two misses are layers under a skew), all 3 `feDisplacementMap`, 18 of 19 `feTurbulence` (the miss is a layer under a skew, where the noise follows the layer and resvg draws it differently), all 9 `feDropShadow`, all 9 `feOffset`, all 11 `feBlend`, all 22 `feComponentTransfer`, all 3 `feMerge`, all 21 `enable-background`, all 25 `feConvolveMatrix`, all 17 `feMorphology`, 72 of 80 `filter`, 43 of 44 `filter-functions`, 19 of 20 `feComposite`, 12 of 13 `feGaussianBlur`, 8 of 9 `feFlood` and 14 of 16 `feColorMatrix` (the two misses use extreme `saturate` coefficients). Two of 7 `feTile` match and three more agree with `rsvg-convert`, and the picture of the rest is the same by eye apart from a tile under a skew. Most of what is left uses a primitive that has no node yet: 1 of 29 `feImage` tests. The 398 `text` tests match 372 by the pixel metric, since the renderers embed the Noto Sans faces that the references use (the figure was 230 with DejaVu Sans, and 350 before the per-character lists). Another 24 are close (4 to 10 percent of the pixels differ) and 2 differ strongly. What is left there is Arabic, emoji, CJK and combining mark text, which need shaping and more fonts, the four `tref` files, and a few vertical text cases. The metric is blind to sparse text: the `textLength` files scored 0.036 against a 0.04 limit before they were implemented, and 0.001 after. The run counts 1414 files outside `text` and matches 1287 of them (91 percent), or 1332 (94 percent) with the files where only `rsvg-convert` agrees. Nearly every file that does not match uses a feature listed as a gap here.
 
+## Status
+
+Parity work stopped at version 45, in December 2026, ahead of the 1.0 format freeze. The figures above are the last full measurements: the `text` group at version 45, `filters` at version 38 and the other groups at version 34. The gaps on this page stay open after 1.0. A file that uses one gets a warning, so an import never loses a feature without saying so. Work on a gap resumes when a real file needs it, not to raise the match count.
+
 ## Shapes and paths
 
 | SVG feature | State | Notes |
@@ -98,21 +102,21 @@ Progress is measured with `scripts/svg-compare/`. The four set icon corpus (Feat
 |---|---|---|---|
 | Style inherited from a group | Yes | No | No |
 | `viewbox` block | Yes | No | No |
-| Layer effects | All | All | Blur, blur per axis and color matrix. Not the graph, the shadows and the glows |
+| Layer effects | All | All | Blur, blur per axis, color matrix and the filter graph with every node. Not the shadows and the glows |
 | Edge antialiasing | Yes | Yes | No |
 
 Imported files do not depend on the rows marked No, because the importer writes explicit style on every shape and a single wrapper transform.
 
 ## Order of work
 
-The remaining gaps share a few causes, so they are closed in this order.
+This was the order of work up to the stop at version 45. What each step leaves open is the list to pick from after 1.0.
 
 1. Done: a clip path on layers. It closes `clip-path` and the `symbol` and nested `svg` viewport clipping. What is left of it is the clip on a clip path child and the basic shapes. Masks followed on the same layer machinery and are done too.
 2. Done: gradient units, a gradient matrix, spread modes, focal points and `fr` in the format (binary version 3).
 3. Patterns. Done for fills by tile expansion in the importer. What is left is a real pattern def in the format, which would also give strokes and avoid one group per tile.
 4. Done: markers, expanded by the importer into copies at the vertices.
 5. Done for PNG, JPEG and SVG images. What is left is GIF, WebP and `.svgz`, which need a decoder.
-6. Done for blur (also per axis), color matrix, drop shadow, offset, the CSS color functions and, as a filter graph, flood, composite, merge, blend, component transfer, named results, standard inputs and primitive regions. `feMorphology`, `feTile` and `feConvolveMatrix` followed, then `feTurbulence`, `feDisplacementMap` and lighting, and the source graphic is cut to a filter region that the filter gives. What is left is `feImage` as a graph node, the graph on the GPU renderer, and the same cut for a region left at its default.
+6. Done for blur (also per axis), color matrix, drop shadow, offset, the CSS color functions and, as a filter graph, flood, composite, merge, blend, component transfer, named results, standard inputs and primitive regions. `feMorphology`, `feTile` and `feConvolveMatrix` followed, then `feTurbulence`, `feDisplacementMap` and lighting, and the source graphic is cut to a filter region that the filter gives. The GPU renderer draws every graph node. What is left is `feImage` as a graph node, and the same cut for a region left at its default.
 7. Done: text styling, vertical text and `textPath`. `baseline-shift`, `alignment-baseline` and `word-spacing` followed. The embedded fonts became the Noto Sans faces of the references. Per-character lists in `x`, `y`, `dx` and `dy`, and `rotate`, followed, and then `textLength` and `lengthAdjust`. What is left is upright CJK glyphs, and shaping.
 8. Done: a binary version 3 with slots for `fill_opacity`, `stroke_opacity` and `dominant_baseline`, written only for a scene that uses one. CPU and GPU now honor the two opacities.
-9. Done for SMIL transforms and opacity, and the writer now writes animated scenes. CSS `@keyframes` followed. `set`, `animateMotion` and `steps()` followed. Style channels for fill and stroke color, stroke width and dash offset followed (binary version 3). What is left is the properties that have no track channel yet, such as rect width and height, `rx`, `ry`, the radius of a stroked circle, `d` and `points`.
+9. Done for SMIL transforms and opacity, and the writer now writes animated scenes. CSS `@keyframes` followed. `set`, `animateMotion` and `steps()` followed. Style channels for fill and stroke color, stroke width and dash offset followed (binary version 3). Geometry channels for sizes, radii, line ends and the dash array followed. What is left is the properties that have no track channel yet: `d`, `points`, gradient stops and skews.

@@ -8,13 +8,10 @@
 //! geometry in, flat geometry out) so nothing outside this crate that
 //! might already depend on that shape breaks.
 //!
-//! `tessellate_scene_with_shaders` is a `pub(crate)`-only, whole-scene
-//! convenience sibling of `tessellate_scene`: it additionally pulls out
-//! any shape whose *fill* resolves to a `Def::Shader` into its own
-//! collection (see `shader.rs::PendingShaderShape`) instead of baking a
-//! flat color for it. It's kept for tests and any future whole-scene
-//! convenience call, but it is NOT what the real top-level render path
-//! calls anymore — see the next paragraph.
+//! `tessellate_scene_with_shaders` is a test-only, whole-scene sibling of
+//! `tessellate_scene`: it also pulls out any shape whose fill resolves to a
+//! `Def::Shader` (see `shader.rs::PendingShaderShape`) instead of baking a
+//! flat color for it. The render path uses the next function instead.
 //!
 //! `tessellate_elements_with_shaders` is the same idea, but takes an
 //! arbitrary `&[Element]` slice plus an already-built `Defs` instead of
@@ -123,8 +120,8 @@ pub fn tessellate_scene(scene: &Scene) -> VectorGeometry {
     tessellate_elements_with(&scene.elements, Matrix2D::identity(), canvas, &defs, &index, None)
 }
 
-/// `lib.rs`'s shader-aware top-level render path only — see this module's
-/// doc comment for why it's kept separate from `tessellate_scene`.
+/// Whole-scene tessellation that keeps shader fills apart, for tests.
+#[cfg(test)]
 pub(crate) fn tessellate_scene_with_shaders(scene: &Scene) -> (VectorGeometry, Vec<PendingShaderShape>) {
     let defs = Defs::build(&scene.defs);
     let index = ElementIndex::build(&scene.elements);

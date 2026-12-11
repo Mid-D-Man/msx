@@ -55,7 +55,7 @@ fn from_utf8(bytes: &[u8]) -> Result<String, String> {
 }
 
 fn from_utf16(bytes: &[u8], little_endian: bool) -> Result<String, String> {
-    if bytes.len() % 2 != 0 {
+    if bytes.len() % 2 == 1 {
         return Err("the UTF-16 text has an odd number of bytes".into());
     }
     let units: Vec<u16> = bytes

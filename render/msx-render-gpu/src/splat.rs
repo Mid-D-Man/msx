@@ -23,7 +23,7 @@
 
 use wgpu::util::DeviceExt;
 
-use msx_ast::{Color, Element, GaussianSplat, Matrix2D, Scene};
+use msx_ast::{Color, Element, GaussianSplat, Matrix2D};
 
 use crate::sdf::paint_color;
 use crate::splat_shader::{draw_splat_shader_fill, SplatShaderContext};
@@ -121,21 +121,6 @@ impl SplatPipeline {
         SplatPipeline { pipeline, bind_group_layout }
     }
 
-    /// `pub(crate)`, not `pub` (despite `SplatPipeline` itself being
-    /// re-exported publicly via `lib.rs`'s `pub use splat::SplatPipeline;`)
-    /// — same reasoning as `SdfPipeline::draw_all`: `shader_ctx:
-    /// Option<&SplatShaderContext>` takes a `pub(crate)` type, so external
-    /// code could only ever call this with `None` anyway, and rustc's
-    /// `private_interfaces` lint correctly flags that mismatch as a hard
-    /// error under this project's `-D warnings` CI (this is the exact
-    /// warning a real CI run surfaced). Nothing outside this crate
-    /// constructs an `SplatPipeline` directly today.
-    pub(crate) fn draw_all(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, scene: &Scene, shader_ctx: Option<&SplatShaderContext>) {
-        let canvas = (scene.canvas.width as f32, scene.canvas.height as f32);
-        let defs = Defs::build(&scene.defs);
-        self.draw_all_elements(device, encoder, view, &scene.elements, Matrix2D::identity(), canvas, &defs, shader_ctx);
-    }
-
     /// Entry point for `layer.rs`: draw just the `Splat` shapes within one
     /// layer's children, scoped to its own buffer. Always passes
     /// `shader_ctx = None` at that call site — shader-filled splats inside
@@ -170,15 +155,7 @@ impl SplatPipeline {
 
         let mut flat_instances = Vec::new();
         for (splat, transform) in &splats {
-            // Mirrors sdf.rs's own routing decision exactly: `Option::zip`
-            // instead of a manual `and_then(..map)` (clippy's
-            // `manual_option_zip`) — every real call site today
-            // (`draw_all`, `render_layer`) always passes `Some`, so this
-            // costs nothing extra in practice; `splat.fill.as_ref()` being
-            // `None` (every splat that existed before this session, and
-            // any that still just use `color` today) is still the actual
-            // short-circuit that matters, and `.and_then` there is
-            // unchanged.
+            // Same routing as sdf.rs: a shader fill needs a shader context.
             let routed = shader_ctx.zip(splat.fill.as_ref().and_then(|paint| resolve_shader_def(paint, defs)));
             match routed {
                 Some((ctx, shader_def)) => {

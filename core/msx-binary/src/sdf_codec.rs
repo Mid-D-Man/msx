@@ -159,10 +159,7 @@ pub fn read_sdf_tree(data: &[u8], cursor: &mut usize) -> io::Result<SdfTree> {
             let child  = read_sdf_tree(data, cursor)?;
             Ok(SdfTree::Offset { child: Box::new(child), amount })
         }
-        other => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("unknown SDF tag 0x{:02x}", other),
-        )),
+        other => Err(crate::frame::unknown(format!("unknown SDF tag 0x{:02x}", other))),
     }
 }
 

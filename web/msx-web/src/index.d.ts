@@ -21,7 +21,7 @@ export class MsxScene {
   readonly duration: number;
   readonly animated: boolean;
   readonly loopMode: LoopMode;
-  /** What the SVG importer could not express. */
+  /** What the SVG importer could not express, or the records a binary reader skipped. */
   readonly warnings: string[];
   /** The `source_ref` of each shader the scene defines, as written. */
   readonly shaders: string[];

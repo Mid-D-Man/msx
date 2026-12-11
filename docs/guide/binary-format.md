@@ -23,7 +23,7 @@ A file is a 32 byte header followed by a payload.
 | Elements | A stream of tagged elements, closed by an end marker |
 | Animation | Duration, loop mode and tracks, present only when the animation flag is set |
 
-Numbers are little-endian. Coordinates and sizes are 32 bit floats. The element stream is driven by a one byte tag per element: `0x00` is a rect, `0x01` a circle, and so on up to `0x11` for an image. Paths are stored as command bytes with their numbers, not as the `d` string, so a path decodes without parsing text. The full tag table, the style block, the paint encoding and the transform block are in the [full specification](format-spec.md).
+Numbers are little-endian. Coordinates and sizes are 32 bit floats. The element stream is driven by a one byte tag per element: `0x00` is a rect, `0x01` a circle, and so on up to `0x15` for a text on a path. From version 4 a four byte length follows each tag, see Versioning below. Paths are stored as command bytes with their numbers, not as the `d` string, so a path decodes without parsing text. The full tag table, the style block, the paint encoding and the transform block are in the [full specification](format-spec.md).
 
 ## Header flags
 
@@ -33,6 +33,7 @@ Numbers are little-endian. Coordinates and sizes are 32 bit floats. The element 
 | 1 | Metadata is present |
 | 2 | The file has defs |
 | 3 | An animation section follows the elements |
+| 4 to 7 | Unused. A reader ignores them, so a later version can gate a new section on one |
 
 The animation flag is set when the scene has a `duration`, a `loop_mode` or any track. A scene with a duration and no tracks still keeps both values through a roundtrip.
 
@@ -42,7 +43,7 @@ The compression byte is `1` by default, and the payload after the header is comp
 
 ## Versioning
 
-The version byte is `2`. It changes only when a change would make an older decoder misread tags it already dispatches on. Tags and sections added since, namely shaders, images, audio and the animation section, are additive: an older decoder either never meets them or does not read past where it always stopped. Files compiled by the current tools carry version 2.
+The version byte is `4`, the version of MSX 1.0, and the tools always write it. From version 4 every def, element, layer effect and animation track carries its byte length after its tag. A reader skips a record that holds a tag, op or flag it does not know, reports it, and decodes the rest of the scene. It also skips fields at the end of a record that it does not know. New primitives, effects, filter ops and animation channels therefore need no new version after 1.0, and files that use them still open in a 1.0 reader without those parts. The format specification lists the rules under "Records and versioning".
 
 ## What a compiled file keeps
 
@@ -50,7 +51,17 @@ The style block stores fill, stroke, opacity, stroke width, fill rule, line cap,
 
 ## Versions
 
-A file carries the lowest version that can hold its content. A scene that uses none of the version 3 features is written as version 2, byte for byte as before, and opens in a version 2 reader. The version 3 features are `fill_opacity`, `stroke_opacity`, `dominant_baseline`, `letter_spacing`, `word_spacing`, `text_decoration`, `font_style` and `writing_mode` on a style, which sit in an extension block after the visibility byte (a second presence byte holds `word_spacing`, so the block can grow), and `units`, `spread`, `transform` and, on a radial gradient, `fr`, which use their own tags. A track on one of the ten style channels (fill and stroke color, stroke width and dash offset) or the eleven geometry channels (sizes, radii, line ends and the dash array) is a version 3 feature too. A version 2 reader would misread the style block and the gradient tags and has no name for the new channels, so a scene that uses one is written as version 3. A version 2 reader refuses a version 3 file at the header with an error. A reader of this release opens versions 2 and 3, and files written before version 3 decode with those seven keys unset. `msx info` prints the version of a binary.
+| Version | Adds |
+|---|---|
+| 2 | `Sdf`, `Splat`, `Layer` and `ConicGradient` |
+| 3 | `fill_opacity`, `stroke_opacity`, `dominant_baseline`, `letter_spacing`, `word_spacing`, `text_decoration`, `font_style` and `writing_mode` on a style, in an extension block after the visibility byte. `units`, `spread`, `transform` and `fr` on gradients, in their own tags. The ten style channels and the eleven geometry channels for tracks. `BlurXY`, `ColorMatrix` and the filter graph. Text on a path |
+| 4 | Record lengths, so a reader skips what it does not know. MSX 1.0 |
+
+A reader of this release opens versions 2, 3 and 4. Versions 2 and 3 have no record lengths, so a value the reader does not know in one of them is an error. Files written before version 3 decode with the version 3 style keys unset. `msx info` prints the version of a binary and the records a reader skipped.
+
+## Golden files
+
+`tests/golden` holds the 1.0 freeze. `source` has copies of the examples as they were at the freeze, `legacy` the version 2 and 3 files the earlier writers made of them, and `v4` the uncompressed files the 1.0 writer makes. `tests/golden.rs` checks that every legacy and v4 file decodes to the scene its source parses to, with nothing skipped, and that the writer still writes the v4 files byte for byte. A change that breaks the last check is a format change: it needs a new version under the rules in the specification, and `MSX_BLESS=1 cargo test --test golden` then rewrites the v4 files. The record tests in `msx-binary` cover skipping: an unknown element, def, layer effect or track drops only that record, fields appended to a body are ignored, and a body that runs past its length is an error.
 
 ## Embedded media
 

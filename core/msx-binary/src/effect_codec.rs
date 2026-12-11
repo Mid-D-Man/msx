@@ -71,6 +71,11 @@ pub fn write_effect(out: &mut Vec<u8>, effect: &Effect) {
 
 pub fn read_effect(data: &[u8], cursor: &mut usize) -> io::Result<Effect> {
     let tag = read_u8(data, cursor)?;
+    read_effect_body(data, cursor, tag)
+}
+
+/// The effect after its tag (and, in version 4, its length).
+pub(crate) fn read_effect_body(data: &[u8], cursor: &mut usize, tag: u8) -> io::Result<Effect> {
     match tag {
         EFFECT_TAG_BLUR => {
             let radius = read_f32(data, cursor)?;
@@ -113,7 +118,7 @@ pub fn read_effect(data: &[u8], cursor: &mut usize) -> io::Result<Effect> {
         EFFECT_TAG_COLOR_MATRIX => {
             let flags = read_u8(data, cursor)?;
             if flags > 1 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unknown color matrix flags 0x{flags:02x}")));
+                return Err(crate::frame::unknown(format!("unknown color matrix flags 0x{flags:02x}")));
             }
             let mut values = [0.0; 20];
             for v in values.iter_mut() {
@@ -122,10 +127,7 @@ pub fn read_effect(data: &[u8], cursor: &mut usize) -> io::Result<Effect> {
             Ok(Effect::ColorMatrix { values, linear: flags == 1 })
         }
         EFFECT_TAG_GRAPH => Ok(Effect::Graph(crate::filter_codec::read_graph(data, cursor)?)),
-        other => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("unknown effect tag 0x{:02x}", other),
-        )),
+        other => Err(crate::frame::unknown(format!("unknown effect tag 0x{:02x}", other))),
     }
 }
 
@@ -170,29 +172,19 @@ mod tests {
     }
 
     #[test]
-    fn blur_xy_and_color_matrix_roundtrip_and_need_version_3() {
+    fn blur_xy_and_color_matrix_roundtrip() {
         let mut values = [0.0; 20];
         for (i, v) in values.iter_mut().enumerate() {
             *v = i as f64 * 0.25 - 2.0;
         }
         for e in [Effect::BlurXY { rx: 3.5, ry: 0.0 }, Effect::ColorMatrix { values, linear: true }, Effect::ColorMatrix { values, linear: false }] {
-            crate::version::begin();
             let mut buf = Vec::new();
             write_effect(&mut buf, &e);
-            assert_eq!(crate::version::needed(), 3, "{e:?}");
             let mut cursor = 0;
             let back = read_effect(&buf, &mut cursor).unwrap();
             assert_eq!(cursor, buf.len());
             assert_eq!(back, e, "values are exact in f32 here");
         }
-        // The older effects do not raise the version.
-        crate::version::begin();
-        write_effect(&mut Vec::new(), &Effect::Blur { radius: 1.0 });
-        assert_eq!(crate::version::needed(), crate::MIN_VERSION);
-        // A graph needs version 3 too.
-        crate::version::begin();
-        write_effect(&mut Vec::new(), &Effect::Graph(msx_ast::FilterGraph::default()));
-        assert_eq!(crate::version::needed(), 3);
         // Flags other than the linear bit are refused.
         let mut bad = vec![EFFECT_TAG_COLOR_MATRIX, 2];
         bad.extend([0u8; 80]);

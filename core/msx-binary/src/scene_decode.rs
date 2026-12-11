@@ -11,7 +11,8 @@ use msx_ast::{
 };
 
 use crate::decoder::*;
-use crate::effect_codec::read_effect;
+use crate::effect_codec::read_effect_body;
+use crate::frame::{read_tagged, read_untagged, unknown, Frames};
 use crate::header::{MsxHeader, COMPRESS_MBFA, HEADER_SIZE};
 use crate::path_codec::decode_commands;
 use crate::sdf_codec::read_sdf_tree;
@@ -20,7 +21,14 @@ use crate::tags::*;
 /// Decode a binary MSX file (header + optionally MBFA-compressed payload)
 /// back into a Scene.
 pub fn decode(data: &[u8]) -> io::Result<Scene> {
+    decode_reporting(data).map(|(scene, _)| scene)
+}
+
+/// `decode`, plus one line for each record skipped because it holds a value
+/// this reader does not know (wire version 4 and later).
+pub fn decode_reporting(data: &[u8]) -> io::Result<(Scene, Vec<String>)> {
     let header = MsxHeader::parse(data)?;
+    let mut fr = Frames::new(header.version);
 
     // Decompress payload if needed.
     let payload_raw = &data[HEADER_SIZE..];
@@ -57,14 +65,13 @@ pub fn decode(data: &[u8]) -> io::Result<Scene> {
     // Defs
     let mut defs: Vec<Def> = Vec::with_capacity(header.def_count as usize);
     for _ in 0..header.def_count {
-        defs.push(decode_def(payload, &mut cursor, &pool)?);
+        if let Some(def) = read_tagged(payload, &mut cursor, &mut fr, "a def", |d, c, tag, _| decode_def(d, c, tag, &pool))? {
+            defs.push(def);
+        }
     }
 
     // Elements
-    let mut elements: Vec<Element> = Vec::with_capacity(header.elem_count as usize);
-    for _ in 0..header.elem_count {
-        elements.push(decode_element(payload, &mut cursor, &pool)?);
-    }
+    let elements = read_elements(payload, &mut cursor, &pool, &mut fr, header.elem_count as usize)?;
 
     // The element stream always ends with a TAG_END sentinel (see
     // `compiler::compile`) — the fixed-count loop above never reads it,
@@ -82,7 +89,7 @@ pub fn decode(data: &[u8]) -> io::Result<Scene> {
     }
 
     let (duration, loop_mode, animations) = if header.has_animations() {
-        decode_animations(payload, &mut cursor, &pool)?
+        decode_animations(payload, &mut cursor, &pool, &mut fr)?
     } else {
         (0.0, LoopMode::default(), Vec::new())
     };
@@ -96,7 +103,7 @@ pub fn decode(data: &[u8]) -> io::Result<Scene> {
     scene.duration   = duration;
     scene.loop_mode  = loop_mode;
     scene.animations = animations;
-    Ok(scene)
+    Ok((scene, fr.skipped))
 }
 
 // ── Animation decoding ──────────────────────────────────────────────────────
@@ -109,6 +116,7 @@ fn decode_animations(
     data: &[u8],
     cursor: &mut usize,
     pool: &[String],
+    fr: &mut Frames,
 ) -> io::Result<(f64, LoopMode, Vec<AnimationTrack>)> {
     let duration   = read_f32(data, cursor)?;
     let loop_mode  = LoopMode::from_byte(read_u8(data, cursor)?);
@@ -116,30 +124,32 @@ fn decode_animations(
 
     let mut tracks = Vec::with_capacity(track_count);
     for _ in 0..track_count {
-        let target_idx = read_u16(data, cursor)?;
-        let target_id  = lookup_string(pool, target_idx)?.to_string();
-
-        let property_byte = read_u8(data, cursor)?;
-        let property = AnimatedProperty::from_byte(property_byte).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("unknown animated property byte 0x{:02x}", property_byte),
-            )
-        })?;
-
-        let kf_count = read_u16(data, cursor)? as usize;
-        let mut keyframes = Vec::with_capacity(kf_count);
-        for _ in 0..kf_count {
-            let time   = read_f32(data, cursor)?;
-            let value  = read_f32(data, cursor)?;
-            let easing = Easing::from_byte(read_u8(data, cursor)?);
-            keyframes.push(Keyframe::new(time, value, easing));
+        if let Some(track) = read_untagged(data, cursor, fr, "an animation track", |d, c, _| decode_track(d, c, pool))? {
+            tracks.push(track);
         }
-
-        tracks.push(AnimationTrack::new(target_id, property, keyframes));
     }
 
     Ok((duration, loop_mode, tracks))
+}
+
+fn decode_track(data: &[u8], cursor: &mut usize, pool: &[String]) -> io::Result<AnimationTrack> {
+    let target_idx = read_u16(data, cursor)?;
+    let target_id  = lookup_string(pool, target_idx)?.to_string();
+
+    let property_byte = read_u8(data, cursor)?;
+    let property = AnimatedProperty::from_byte(property_byte)
+        .ok_or_else(|| unknown(format!("unknown animated property byte 0x{:02x}", property_byte)))?;
+
+    let kf_count = read_u16(data, cursor)? as usize;
+    let mut keyframes = Vec::with_capacity(kf_count);
+    for _ in 0..kf_count {
+        let time   = read_f32(data, cursor)?;
+        let value  = read_f32(data, cursor)?;
+        let easing = Easing::from_byte(read_u8(data, cursor)?);
+        keyframes.push(Keyframe::new(time, value, easing));
+    }
+
+    Ok(AnimationTrack::new(target_id, property, keyframes))
 }
 
 // ── Def decoding ─────────────────────────────────────────────────────────────
@@ -162,8 +172,8 @@ fn read_gradient_space(data: &[u8], cursor: &mut usize, radial: bool) -> io::Res
     Ok((units, spread, transform, fr))
 }
 
-fn decode_def(data: &[u8], cursor: &mut usize, pool: &[String]) -> io::Result<Def> {
-    let tag = read_u8(data, cursor)?;
+/// The def after its tag (and, in version 4, its length).
+fn decode_def(data: &[u8], cursor: &mut usize, tag: u8, pool: &[String]) -> io::Result<Def> {
     match tag {
         TAG_LINEAR_GRADIENT | TAG_LINEAR_GRADIENT_V3 => {
             let id_idx = read_u16(data, cursor)?;
@@ -242,10 +252,7 @@ fn decode_def(data: &[u8], cursor: &mut usize, pool: &[String]) -> io::Result<De
                         read_f32(data, cursor)? as f32,
                         read_f32(data, cursor)? as f32,
                     ),
-                    other => return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("unknown shader uniform kind 0x{:02x}", other),
-                    )),
+                    other => return Err(unknown(format!("unknown shader uniform kind 0x{:02x}", other))),
                 };
                 uniforms.push(ShaderUniform { name, value });
             }
@@ -260,10 +267,7 @@ fn decode_def(data: &[u8], cursor: &mut usize, pool: &[String]) -> io::Result<De
             let source = decode_media_source(data, cursor, pool)?;
             Ok(Def::Audio(msx_ast::AudioDef::new(id, source)))
         }
-        other => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("unknown def tag 0x{:02x}", other),
-        )),
+        other => Err(unknown(format!("unknown def tag 0x{:02x}", other))),
     }
 }
 
@@ -283,8 +287,31 @@ fn read_stops(data: &[u8], cursor: &mut usize) -> io::Result<Vec<Stop>> {
 
 // ── Element decoding ─────────────────────────────────────────────────────────
 
-fn decode_element(data: &[u8], cursor: &mut usize, pool: &[String]) -> io::Result<Element> {
-    let tag = read_u8(data, cursor)?;
+/// `count` element records. A record skipped as unknown leaves no element.
+fn read_elements(data: &[u8], cursor: &mut usize, pool: &[String], fr: &mut Frames, count: usize) -> io::Result<Vec<Element>> {
+    let mut out = Vec::with_capacity(count.min(1024));
+    for _ in 0..count {
+        if let Some(e) = read_tagged(data, cursor, fr, "an element", |d, c, tag, f| decode_element(d, c, tag, pool, f))? {
+            out.push(e);
+        }
+    }
+    Ok(out)
+}
+
+fn is_element_tag(tag: u8) -> bool {
+    matches!(
+        tag,
+        TAG_RECT | TAG_CIRCLE | TAG_ELLIPSE | TAG_LINE | TAG_POLYLINE | TAG_POLYGON | TAG_PATH | TAG_TEXT
+            | TAG_TEXT_PATH | TAG_GROUP | TAG_USE | TAG_SDF | TAG_SPLAT | TAG_LAYER | TAG_IMAGE
+    )
+}
+
+/// The element after its tag (and, in version 4, its length).
+fn decode_element(data: &[u8], cursor: &mut usize, tag: u8, pool: &[String], fr: &mut Frames) -> io::Result<Element> {
+    // Checked before the id flags, whose layout a newer tag need not share.
+    if !is_element_tag(tag) {
+        return Err(unknown(format!("unknown element tag 0x{:02x}", tag)));
+    }
 
     // Splat has no transform field; it gets its own simpler id header,
     // written before the shared id_flags read used by every other element.
@@ -392,10 +419,7 @@ fn decode_element(data: &[u8], cursor: &mut usize, pool: &[String]) -> io::Resul
         }
         TAG_GROUP => {
             let child_count = read_u32(data, cursor)? as usize;
-            let mut children = Vec::with_capacity(child_count);
-            for _ in 0..child_count {
-                children.push(decode_element(data, cursor, pool)?);
-            }
+            let children = read_elements(data, cursor, pool, fr, child_count)?;
             let style = read_style(data, cursor, pool)?;
             let group_style = if style == msx_ast::Style::empty() { None } else { Some(style) };
             Ok(Element::Group(Group { children, id, transform, style: group_style }))
@@ -428,36 +452,30 @@ fn decode_element(data: &[u8], cursor: &mut usize, pool: &[String]) -> io::Resul
             let has_clip_path = flags & 2 != 0;
             let has_mask = flags & 4 != 0;
             let mask_type = if flags & 8 != 0 { msx_ast::MaskType::Alpha } else { msx_ast::MaskType::Luminance };
+            if flags & 0xF0 != 0 {
+                return Err(unknown(format!("unknown layer flags 0x{flags:02x}")));
+            }
             let effect_count = read_u16(data, cursor)? as usize;
             let mut effects = Vec::with_capacity(effect_count);
             for _ in 0..effect_count {
-                effects.push(read_effect(data, cursor)?);
+                if let Some(fx) = read_tagged(data, cursor, fr, "a layer effect", |d, c, tag, _| read_effect_body(d, c, tag))? {
+                    effects.push(fx);
+                }
             }
             let child_count = read_u32(data, cursor)? as usize;
-            let mut children = Vec::with_capacity(child_count);
-            for _ in 0..child_count {
-                children.push(decode_element(data, cursor, pool)?);
-            }
+            let children = read_elements(data, cursor, pool, fr, child_count)?;
             // z_index: see encode_layer's own comment — added after
             // every pre-existing field, same convention as `fill`.
             let z_index = read_f32(data, cursor)?;
             let clip_path = if has_clip_path {
                 let count = read_u32(data, cursor)? as usize;
-                let mut shapes = Vec::with_capacity(count.min(1024));
-                for _ in 0..count {
-                    shapes.push(decode_element(data, cursor, pool)?);
-                }
-                Some(shapes)
+                Some(read_elements(data, cursor, pool, fr, count)?)
             } else {
                 None
             };
             let mask = if has_mask {
                 let count = read_u32(data, cursor)? as usize;
-                let mut elements = Vec::with_capacity(count.min(1024));
-                for _ in 0..count {
-                    elements.push(decode_element(data, cursor, pool)?);
-                }
-                Some(elements)
+                Some(read_elements(data, cursor, pool, fr, count)?)
             } else {
                 None
             };
@@ -473,10 +491,7 @@ fn decode_element(data: &[u8], cursor: &mut usize, pool: &[String]) -> io::Resul
             let style  = read_style(data, cursor, pool)?;
             Ok(Element::Image(Image { source, x, y, width, height, anchor, id, transform, style }))
         }
-        other => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("unknown element tag 0x{:02x}", other),
-        )),
+        other => Err(unknown(format!("unknown element tag 0x{:02x}", other))),
     }
 }
 
@@ -502,10 +517,7 @@ fn decode_media_source(data: &[u8], cursor: &mut usize, pool: &[String]) -> io::
             let path = pool.get(idx as usize).cloned().unwrap_or_default();
             Ok(MediaSource::FileRef(path))
         }
-        other => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("unknown MediaSource kind 0x{:02x}", other),
-        )),
+        other => Err(unknown(format!("unknown MediaSource kind 0x{:02x}", other))),
     }
 }
 
@@ -536,6 +548,119 @@ fn decode_splat(data: &[u8], cursor: &mut usize, pool: &[String]) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── Version 4 records ───────────────────────────────────────────────
+
+    mod records {
+        use super::*;
+        use msx_ast::{Color, Effect, Keyframe, Paint, Style};
+
+        fn f32_at(data: &[u8], v: f32) -> usize {
+            let b = v.to_le_bytes();
+            let at: Vec<usize> = (0..data.len() - 3).filter(|&i| data[i..i + 4] == b).collect();
+            assert_eq!(at.len(), 1, "{v} occurs once");
+            at[0]
+        }
+
+        fn rect(x: f64) -> Element {
+            let mut style = Style::empty();
+            style.fill = Some(Paint::Color(Color::rgb(1, 2, 3)));
+            Element::Rect(Rect::new(x, 0.0, 4.0, 4.0, style))
+        }
+
+        fn scene() -> Scene {
+            let mut scene = Scene::new(Canvas::new(64.0, 64.0, msx_ast::Color::WHITE));
+            let mut layer = Layer::new(vec![rect(901.5)]);
+            layer.effects = vec![Effect::Blur { radius: 902.5 }, Effect::Blur { radius: 2.0 }];
+            scene.elements.push(Element::Group(Group::new(vec![rect(903.5), rect(1.0)])));
+            scene.elements.push(Element::Layer(layer));
+            scene.defs.push(Def::LinearGradient(LinearGradient::new("g".into(), 904.5, 0.0, 1.0, 0.0, Vec::new())));
+            scene.duration = 1.0;
+            scene.animations.push(AnimationTrack::new("a", AnimatedProperty::Opacity, vec![Keyframe::linear(0.0, 905.5)]));
+            scene.animations.push(AnimationTrack::new("a", AnimatedProperty::Rotate, vec![Keyframe::linear(0.0, 1.0)]));
+            scene
+        }
+
+        fn names(scene: &Scene) -> String {
+            format!("{:?}", scene)
+        }
+
+        #[test]
+        fn a_version_4_file_decodes_with_nothing_skipped() {
+            let data = crate::compile(&scene(), false).unwrap();
+            assert_eq!(data[4], 4);
+            let (back, skipped) = decode_reporting(&data).unwrap();
+            assert!(skipped.is_empty());
+            assert_eq!(names(&back), names(&crate::decode(&crate::compile(&back, true).unwrap()).unwrap()));
+        }
+
+        #[test]
+        fn unknown_values_skip_the_innermost_record_only() {
+            let mut data = crate::compile(&scene(), false).unwrap();
+            // Rect inside the group: tag, length, id flags, then x.
+            let x = f32_at(&data, 903.5);
+            data[x - 6] = 0x40;
+            // First effect of the layer: tag, length, then the radius.
+            let r = f32_at(&data, 902.5);
+            data[r - 5] = 0x41;
+            // The def: tag, length, id, then x1.
+            let g = f32_at(&data, 904.5);
+            data[g - 7] = 0x42;
+            // First track: length, target, property, count, time, then value.
+            let v = f32_at(&data, 905.5);
+            data[v - 7] = 0xEE;
+
+            let (back, skipped) = decode_reporting(&data).unwrap();
+            assert_eq!(skipped.len(), 4, "{skipped:?}");
+            assert!(back.defs.is_empty());
+            let Element::Group(g) = &back.elements[0] else { panic!("group") };
+            assert_eq!(g.children.len(), 1);
+            let Element::Layer(l) = &back.elements[1] else { panic!("layer") };
+            assert_eq!(l.effects, vec![Effect::Blur { radius: 2.0 }]);
+            assert_eq!(l.children.len(), 1);
+            assert_eq!(back.animations.len(), 1);
+            assert_eq!(back.animations[0].property, AnimatedProperty::Rotate);
+            assert!(skipped[0].contains("a def") && skipped[0].contains("0x42"), "{skipped:?}");
+        }
+
+        #[test]
+        fn fields_appended_to_a_body_are_skipped() {
+            let mut one = Scene::new(Canvas::new(8.0, 8.0, msx_ast::Color::WHITE));
+            one.elements.push(rect(906.5));
+            one.elements.push(rect(2.0));
+            let mut data = crate::compile(&one, false).unwrap();
+            let x = f32_at(&data, 906.5);
+            let len = u32::from_le_bytes(data[x - 5..x - 1].try_into().unwrap());
+            let end = x - 1 + len as usize;
+            data[x - 5..x - 1].copy_from_slice(&(len + 3).to_le_bytes());
+            data.splice(end..end, [7, 7, 7]);
+            let (back, skipped) = decode_reporting(&data).unwrap();
+            assert!(skipped.is_empty());
+            assert_eq!(names(&back), names(&one));
+        }
+
+        #[test]
+        fn a_body_that_overruns_its_length_is_an_error() {
+            let mut data = crate::compile(&scene(), false).unwrap();
+            let x = f32_at(&data, 903.5);
+            let len = u32::from_le_bytes(data[x - 5..x - 1].try_into().unwrap());
+            data[x - 5..x - 1].copy_from_slice(&(len - 2).to_le_bytes());
+            assert!(decode_reporting(&data).is_err());
+        }
+
+        #[test]
+        fn version_3_has_no_lengths_and_refuses_unknown_values() {
+            // A hand made version 3 file: no defs, one element with an unknown tag.
+            let mut h = crate::header::MsxHeader::new(8.0, 8.0);
+            h.version = 3;
+            h.compress = crate::COMPRESS_NONE;
+            h.elem_count = 1;
+            let mut data = h.serialize().to_vec();
+            data.extend_from_slice(&[255, 255, 255, 255, 0, 0, 0x40, 0, TAG_END]);
+            let err = decode_reporting(&data).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        }
+    }
 
     #[test]
     fn the_gradient_flags_byte_is_read_field_by_field() {

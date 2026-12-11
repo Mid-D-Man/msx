@@ -60,7 +60,7 @@ The last eleven properties are geometry channels. They replace a value of the sh
 
 The two dash array channels write a two entry array, a dash and a gap, which is how a spinner animates `stroke-dasharray`. An entry that has no track keeps the value of the shape, or the other entry when the shape has no array, or 0.
 
-A track on a geometry channel makes the file [binary version 3](binary-format.md#versions). The `anim_bars`, `anim_dots_syncbase` and `anim_ring_dash` examples use them.
+Geometry channels exist from [binary version 3](binary-format.md#versions). The `anim_bars`, `anim_dots_syncbase` and `anim_ring_dash` examples use them.
 
 ## Style channels
 
@@ -70,7 +70,7 @@ The last ten properties are style channels. Like `z_index` they replace a value,
 - When the fill or the stroke is not a plain color (`none`, a gradient or pattern reference, `currentColor` or unset), the first color track turns it into a color that starts from black. Set all four channels to avoid a surprise.
 - Colors interpolate per channel between the keyframes, without premultiplying the alpha. Easing applies to all channels of a track the same way, so the channels of one color stay in step when their tracks share key times and easing.
 - A group is not a target. The CPU and GPU renderers do not inherit a group's style, so a color track on a group would draw differently per renderer. Target the shapes inside it.
-- A track on a style channel makes the file [binary version 3](binary-format.md#versions).
+- Style channels exist from [binary version 3](binary-format.md#versions).
 
 ```
 { target_id = "dot", property = "fill_r",

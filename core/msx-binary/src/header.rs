@@ -1,14 +1,13 @@
 // core/msx-binary/src/header.rs
 
 pub const MAGIC: [u8; 4] = [0x4D, 0x53, 0x58, 0x00]; // "MSX\0"
-/// The oldest wire version this crate reads, and the one it writes for a scene
-/// that needs nothing newer. v2 added the Sdf/Splat/Layer/ConicGradient tags.
+/// The oldest wire version this crate reads. v2 added the Sdf, Splat, Layer
+/// and ConicGradient tags, v3 the style extension block and the v3 tags.
 pub const MIN_VERSION: u8 = 2;
-/// The newest wire version this crate reads. v3 adds the style extension block
-/// (`fill_opacity`, `stroke_opacity`, `dominant_baseline`, `letter_spacing`,
-/// `word_spacing`, `text_decoration`, `font_style`, `writing_mode`). A scene is written
-/// with the lowest version that can hold it, see `version.rs`.
-pub const VERSION: u8 = 3;
+/// The wire version of MSX 1.0, the one this crate writes and the newest it
+/// reads. v4 gives every def, element, layer effect and track its byte
+/// length, see `frame.rs`.
+pub const VERSION: u8 = 4;
 pub const HEADER_SIZE: usize = 32;
 
 // compress field
@@ -36,7 +35,7 @@ pub struct MsxHeader {
 impl MsxHeader {
     pub fn new(width: f32, height: f32) -> Self {
         MsxHeader {
-            version:      MIN_VERSION,
+            version:      VERSION,
             compress:     COMPRESS_MBFA,
             flags:        0,
             width,
@@ -121,7 +120,7 @@ mod tests {
         h.set_viewbox(true);
         let bytes = h.serialize();
         let h2 = MsxHeader::parse(&bytes).unwrap();
-        assert_eq!(h2.version, MIN_VERSION);
+        assert_eq!(h2.version, VERSION);
         assert!((h2.width - 640.0).abs() < 1e-4);
         assert_eq!(h2.elem_count, 5);
         assert!(h2.has_viewbox());

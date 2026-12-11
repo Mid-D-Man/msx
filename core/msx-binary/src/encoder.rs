@@ -225,7 +225,7 @@ pub fn write_style(out: &mut Vec<u8>, style: &Style, pool: &mut Vec<String>) {
         if ext {
             // Wire version 3: a byte of presence bits, then the fields that are set.
             // A reader of version 2 would take the bytes after `vd` for the next
-            // field, so a scene that gets here is written as version 3.
+            // field.
             crate::version::require(3);
             let mut present = 0u8;
             if style.fill_opacity.is_some()      { present |= EXT_FILL_OPACITY; }

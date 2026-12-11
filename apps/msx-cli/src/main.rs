@@ -697,7 +697,11 @@ fn load_scene_bytes(bytes: &[u8]) -> Result<Scene, String> {
 /// files are read from, so they end up embedded in the scene.
 fn load_scene_bytes_in(bytes: &[u8], base_dir: Option<&Path>) -> Result<Scene, String> {
     if bytes.len() >= 4 && &bytes[0..4] == b"MSX\0" {
-        msx_binary::decode(bytes).map_err(|e| format!("binary decode failed: {}", e))
+        let (scene, skipped) = msx_binary::decode_reporting(bytes).map_err(|e| format!("binary decode failed: {}", e))?;
+        for s in &skipped {
+            eprintln!("warning: {s}");
+        }
+        Ok(scene)
     } else {
         // DixScript starts with `@CONFIG` or a `//` comment, never with `<`,
         // so XML framing (a leading `<` or a UTF-16 mark) means SVG, whatever

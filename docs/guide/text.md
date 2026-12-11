@@ -89,7 +89,7 @@ The references of the SVG parity run use the same Noto Sans files, so glyph shap
 
 `y` is the alphabetic baseline unless `dominant_baseline` says otherwise. The CPU and GPU renderers read these values: `middle`, `central`, `hanging`, `mathematical`, `text-before-edge`, `text-top`, `text-after-edge`, `text-bottom` and `ideographic`. `mathematical` is half the ascender below `y`, `hanging` is eight tenths of it. On a path the baseline moves across the path by the same amount. Vertical text ignores the value. Any other value keeps the alphabetic baseline.
 
-From binary version 3 the compiled file keeps `dominant_baseline`, and a scene that sets it is written as version 3 (see [Binary format](binary-format.md#versions)).
+From binary version 3 the compiled file keeps `dominant_baseline` (see [Binary format](binary-format.md#versions)).
 
 Text has no `baseline-shift` key. The SVG importer reads `baseline-shift` on spans and puts the result in the position of each text, so a raised piece is a text with a smaller `y` (or a larger `x` in vertical text). On a path the shift is a negative `y`, which moves the baseline toward the side the glyphs stand on. See [SVG import](svg-import.md) for the values it reads.
 

@@ -97,7 +97,7 @@ pub fn read_paint(data: &[u8], cursor: &mut usize, pool: &[String]) -> io::Resul
             let s   = lookup_string(pool, idx)?.to_string();
             if s == "currentColor" { Ok(Paint::CurrentColor) } else { Ok(Paint::Ref(s)) }
         }
-        other => Err(bad(&format!("unknown paint tag 0x{:02x}", other))),
+        other => Err(crate::frame::unknown(format!("unknown paint tag 0x{:02x}", other))),
     }
 }
 
@@ -141,7 +141,7 @@ pub fn read_transform(data: &[u8], cursor: &mut usize) -> io::Result<Transform> 
             for _ in 0..count { v.push(read_transform(data, cursor)?); }
             Ok(Transform::Multiple(v))
         }
-        other => Err(bad(&format!("unknown transform tag 0x{:02x}", other))),
+        other => Err(crate::frame::unknown(format!("unknown transform tag 0x{:02x}", other))),
     }
 }
 
@@ -208,6 +208,9 @@ pub fn read_style(data: &[u8], cursor: &mut usize, pool: &[String]) -> io::Resul
         if vd & 4 != 0 {
             let present = read_u8(data, cursor)?;
             let present2 = if present & EXT_MORE != 0 { read_u8(data, cursor)? } else { 0 };
+            if present2 & !EXT2_WORD_SPACING != 0 {
+                return Err(crate::frame::unknown(format!("unknown style extension bits 0x{present2:02x}")));
+            }
             if present & EXT_FILL_OPACITY      != 0 { s.fill_opacity      = Some(read_f32(data, cursor)?); }
             if present & EXT_STROKE_OPACITY    != 0 { s.stroke_opacity    = Some(read_f32(data, cursor)?); }
             if present & EXT_DOMINANT_BASELINE != 0 {

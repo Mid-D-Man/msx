@@ -40,7 +40,7 @@ The canvas path is the default because the CPU renderer draws signed distance fi
 | `initMsx(source?)` | Loads the module once. With no argument the `.wasm` file is fetched from beside the glue code |
 | `initMsxSync(bytes)` | Loads the module from bytes, for Node and tests |
 | `MsxScene.fromSource(text)` | Parses `.msx` source |
-| `MsxScene.fromBinary(bytes)` | Decodes the output of `msx compile` |
+| `MsxScene.fromBinary(bytes)` | Decodes the output of `msx compile`. `warnings` lists the records a reader of this version skipped because it does not know them |
 | `MsxScene.fromSvg(text)` | Imports an SVG document. `warnings` lists what the importer could not express |
 | `MsxScene.load(url)` | Fetches a URL and picks the reader from the content: compiled scenes start with the bytes `MSX\0`, SVG with `<`, anything else is source |
 | `width`, `height`, `duration`, `animated`, `loopMode`, `warnings`, `shaders` | Read only properties. `shaders` lists the `source_ref` of each shader the scene defines |

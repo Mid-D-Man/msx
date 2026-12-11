@@ -12,7 +12,7 @@
 
 use wgpu::util::DeviceExt;
 
-use msx_ast::{Color, Element, Matrix2D, Paint, SdfNode, SdfTree, Scene};
+use msx_ast::{Color, Element, Matrix2D, Paint, SdfNode, SdfTree};
 
 use crate::sdf_shader::{draw_sdf_shader_fill, SdfShaderContext};
 use crate::vector::{average_stop_color, resolve_shader_def, Defs};
@@ -211,45 +211,17 @@ impl SdfPipeline {
         SdfPipeline { pipeline, bind_group_layout }
     }
 
-    /// `pub(crate)`, not `pub` (despite `SdfPipeline` itself being
-    /// re-exported publicly via `lib.rs`'s `pub use sdf::SdfPipeline;`) —
-    /// `shader_ctx: Option<&SdfShaderContext>` takes a `pub(crate)` type,
-    /// so external code could only ever call this with `None` anyway;
-    /// rustc's `private_interfaces` lint correctly flags that mismatch
-    /// (public method, non-public parameter type) as a hard error under
-    /// this project's `-D warnings` CI. Nothing outside this crate
-    /// constructs an `SdfPipeline` directly today — everything goes
-    /// through `GpuRenderer` — so narrowing this to `pub(crate)` costs
-    /// nothing real.
-    pub(crate) fn draw_all(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, scene: &Scene, shader_ctx: Option<&SdfShaderContext>) {
-        let canvas = (scene.canvas.width as f32, scene.canvas.height as f32);
-        let defs = Defs::build(&scene.defs);
-        self.draw_all_elements(device, encoder, view, &scene.elements, Matrix2D::identity(), canvas, &defs, shader_ctx);
-    }
-
     /// Entry point for `layer.rs`: draw just the `Sdf` shapes within one
     /// layer's children, scoped to its own buffer.
     ///
-    /// `pub(crate)`, not `pub` — only ever called from within this crate
-    /// (`draw_all` above, and `layer.rs`), and it takes `Defs`, which is
-    /// itself `pub(crate)`; a `pub` function can't expose a `pub(crate)`
-    /// type in its signature (rustc's private-interfaces lint), so this
-    /// needs to match rather than the other way around — `Defs` staying
-    /// internal is the intentional design, not an oversight.
+    /// `pub(crate)` because it takes the crate-private `Defs`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_all_elements(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, elements: &[Element], base_transform: Matrix2D, canvas: (f32, f32), defs: &Defs, shader_ctx: Option<&SdfShaderContext>) {
         let mut nodes = Vec::new();
         collect_sdf_nodes(elements, base_transform, &mut nodes);
         for (node, transform) in &nodes {
-            // Mirrors vector.rs's own `routed_to_shader` decision — a real
-            // Def::Shader fill, AND a shader context actually provided by
-            // this call site (see the doc comment above for what routes
-            // `None` here). `Option::zip`, not a manual `and_then(..map)`
-            // (clippy's `manual_option_zip`) — every real call site today
-            // (`draw_all`, `render_layer`) always passes `Some`, so eager
-            // evaluation of `resolve_shader_def` costs nothing extra in
-            // practice; the `None` arm only exists for defensiveness /
-            // future callers, not as a live optimization target.
+            // A shader fill is drawn by the shader pipeline only when the
+            // caller passed a shader context, as in vector.rs.
             let routed = shader_ctx.zip(resolve_shader_def(&node.fill, defs));
             match routed {
                 Some((ctx, shader_def)) => {

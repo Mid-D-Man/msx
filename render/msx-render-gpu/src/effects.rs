@@ -341,6 +341,7 @@ impl GpuEffects {
     /// A separable blur with a standard deviation per axis. An axis whose
     /// amount is not above zero gets no pass, and `None` comes back when both
     /// are skipped, since the input would be unchanged.
+    #[allow(clippy::too_many_arguments)]
     fn blur(&self, device: &wgpu::Device, queue: &wgpu::Queue, input_view: &wgpu::TextureView, width: u32, height: u32, rx: f32, ry: f32) -> Option<OffscreenTarget> {
         let horizontal = (rx > 0.0).then(|| self.pass(device, queue, input_view, width, height, [1.0, 0.0], rx));
         let vertical_input = horizontal.as_ref().map(|t| &t.view).unwrap_or(input_view);
@@ -349,6 +350,7 @@ impl GpuEffects {
     }
 
     /// One color matrix pass into a freshly allocated target.
+    #[allow(clippy::too_many_arguments)]
     fn color_pass(&self, device: &wgpu::Device, queue: &wgpu::Queue, input_view: &wgpu::TextureView, width: u32, height: u32, values: &[f64; 20], linear: bool) -> OffscreenTarget {
         let output = OffscreenTarget::new(device, width, height, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let params = ColorMatrixParams::new(values, linear);
@@ -396,6 +398,7 @@ impl GpuEffects {
     /// horizontal pass's own output, and `render_layer`'s later
     /// `composite`/`composite_blended` call samples whatever this
     /// function's caller (`apply`) ultimately returns.
+    #[allow(clippy::too_many_arguments)]
     fn pass(&self, device: &wgpu::Device, queue: &wgpu::Queue, input_view: &wgpu::TextureView, width: u32, height: u32, direction: [f32; 2], radius: f32) -> OffscreenTarget {
         let output = OffscreenTarget::new(
             device, width, height,

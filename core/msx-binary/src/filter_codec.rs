@@ -75,7 +75,7 @@ fn read_input(data: &[u8], cursor: &mut usize) -> io::Result<FilterInput> {
         0 => Ok(FilterInput::SourceGraphic),
         1 => Ok(FilterInput::SourceAlpha),
         2 => Ok(FilterInput::Node(read_u16(data, cursor)?)),
-        other => Err(bad(format!("unknown filter input kind {other}"))),
+        other => Err(crate::frame::unknown(format!("unknown filter input kind {other}"))),
     }
 }
 
@@ -119,7 +119,7 @@ fn read_fn(data: &[u8], cursor: &mut usize) -> io::Result<TransferFn> {
         }
         3 => Ok(TransferFn::Linear { slope: read_f32(data, cursor)?, intercept: read_f32(data, cursor)? }),
         4 => Ok(TransferFn::Gamma { amplitude: read_f32(data, cursor)?, exponent: read_f32(data, cursor)?, offset: read_f32(data, cursor)? }),
-        other => Err(bad(format!("unknown transfer function tag {other}"))),
+        other => Err(crate::frame::unknown(format!("unknown transfer function tag {other}"))),
     }
 }
 
@@ -285,7 +285,7 @@ pub fn read_graph(data: &[u8], cursor: &mut usize) -> io::Result<FilterGraph> {
         let op = read_u8(data, cursor)?;
         let flags = read_u8(data, cursor)?;
         if flags & !(FLAG_LINEAR | FLAG_REGION) != 0 {
-            return Err(bad(format!("unknown filter node flags 0x{flags:02x}")));
+            return Err(crate::frame::unknown(format!("unknown filter node flags 0x{flags:02x}")));
         }
         let region = if flags & FLAG_REGION != 0 {
             Some(FilterRegion { x: read_f32(data, cursor)?, y: read_f32(data, cursor)?, width: read_f32(data, cursor)?, height: read_f32(data, cursor)? })
@@ -310,7 +310,7 @@ pub fn read_graph(data: &[u8], cursor: &mut usize) -> io::Result<FilterGraph> {
                     3 => CompositeOp::Atop,
                     4 => CompositeOp::Xor,
                     5 => CompositeOp::Arithmetic { k1: read_f32(data, cursor)?, k2: read_f32(data, cursor)?, k3: read_f32(data, cursor)?, k4: read_f32(data, cursor)? },
-                    other => return Err(bad(format!("unknown composite operator {other}"))),
+                    other => return Err(crate::frame::unknown(format!("unknown composite operator {other}"))),
                 };
                 FilterOp::Composite { a, b, op }
             }
@@ -350,7 +350,7 @@ pub fn read_graph(data: &[u8], cursor: &mut usize) -> io::Result<FilterGraph> {
                 let dilate = match read_u8(data, cursor)? {
                     0 => false,
                     1 => true,
-                    other => return Err(bad(format!("unknown morphology operator {other}"))),
+                    other => return Err(crate::frame::unknown(format!("unknown morphology operator {other}"))),
                 };
                 FilterOp::Morphology { input, dilate, rx: read_f32(data, cursor)?, ry: read_f32(data, cursor)? }
             }
@@ -376,17 +376,17 @@ pub fn read_graph(data: &[u8], cursor: &mut usize) -> io::Result<FilterGraph> {
                     0 => ConvolveEdge::Duplicate,
                     1 => ConvolveEdge::Wrap,
                     2 => ConvolveEdge::None,
-                    other => return Err(bad(format!("unknown convolve edge mode {other}"))),
+                    other => return Err(crate::frame::unknown(format!("unknown convolve edge mode {other}"))),
                 };
                 if flags & !7 != 0 {
-                    return Err(bad(format!("unknown convolve flags 0x{flags:02x}")));
+                    return Err(crate::frame::unknown(format!("unknown convolve flags 0x{flags:02x}")));
                 }
                 FilterOp::ConvolveMatrix { input, columns, rows, kernel, divisor, bias, target_x, target_y, edge, preserve_alpha: flags & 4 != 0 }
             }
             OP_TURBULENCE => {
                 let flags = read_u8(data, cursor)?;
                 if flags & !3 != 0 {
-                    return Err(bad(format!("unknown turbulence flags 0x{flags:02x}")));
+                    return Err(crate::frame::unknown(format!("unknown turbulence flags 0x{flags:02x}")));
                 }
                 let base_x = read_f32(data, cursor)?;
                 let base_y = read_f32(data, cursor)?;
@@ -401,7 +401,7 @@ pub fn read_graph(data: &[u8], cursor: &mut usize) -> io::Result<FilterGraph> {
                 let scale_y = read_f32(data, cursor)?;
                 let channels = read_u8(data, cursor)?;
                 if channels & !15 != 0 {
-                    return Err(bad(format!("unknown displacement channels 0x{channels:02x}")));
+                    return Err(crate::frame::unknown(format!("unknown displacement channels 0x{channels:02x}")));
                 }
                 let channel = |bits: u8| [ColorChannel::R, ColorChannel::G, ColorChannel::B, ColorChannel::A][usize::from(bits & 3)];
                 FilterOp::DisplacementMap { input, map, scale_x, scale_y, x: channel(channels), y: channel(channels >> 2) }
@@ -410,7 +410,7 @@ pub fn read_graph(data: &[u8], cursor: &mut usize) -> io::Result<FilterGraph> {
                 let input = read_input(data, cursor)?;
                 let flags = read_u8(data, cursor)?;
                 if flags & !15 != 0 || (flags >> 1) & 3 == 3 || (flags & 8 != 0 && (flags >> 1) & 3 != 2) {
-                    return Err(bad(format!("unknown lighting flags 0x{flags:02x}")));
+                    return Err(crate::frame::unknown(format!("unknown lighting flags 0x{flags:02x}")));
                 }
                 let color = Color::rgb(read_u8(data, cursor)?, read_u8(data, cursor)?, read_u8(data, cursor)?);
                 let surface_scale = read_f32(data, cursor)?;
@@ -434,7 +434,7 @@ pub fn read_graph(data: &[u8], cursor: &mut usize) -> io::Result<FilterGraph> {
                 };
                 FilterOp::Lighting { input, reflection, surface_scale, light, color, scale: (1.0, 1.0), origin: (0.0, 0.0) }
             }
-            other => return Err(bad(format!("unknown filter op {other}"))),
+            other => return Err(crate::frame::unknown(format!("unknown filter op {other}"))),
         };
         nodes.push(FilterNode { op, region, linear: flags & FLAG_LINEAR != 0 });
     }

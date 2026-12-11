@@ -20,6 +20,7 @@ use msx_ast::{
 
 use crate::encoder::*;
 use crate::effect_codec::write_effect;
+use crate::frame::{write_tagged, write_untagged};
 use crate::header::{MsxHeader, COMPRESS_MBFA, COMPRESS_NONE};
 use crate::path_codec::encode_commands;
 use crate::sdf_codec::write_sdf_tree;
@@ -48,7 +49,7 @@ pub fn compile(scene: &Scene, compress: bool) -> io::Result<Vec<u8>> {
     // Defs
     let mut def_payload: Vec<u8> = Vec::new();
     for def in &scene.defs {
-        encode_def(def, &mut def_payload, &mut pool);
+        write_tagged(&mut def_payload, |o| encode_def(def, o, &mut pool));
     }
 
     // Elements
@@ -94,8 +95,6 @@ pub fn compile(scene: &Scene, compress: bool) -> io::Result<Vec<u8>> {
     header.str_pool_len = pool.iter().map(|s| 2 + s.len()).sum::<usize>() as u32 + 2;
     header.def_count    = scene.defs.len() as u32;
     header.compress     = if compress { COMPRESS_MBFA } else { COMPRESS_NONE };
-    // The lowest version that holds this scene, so a scene that uses nothing new
-    // still opens in an older reader.
     header.version      = crate::version::needed();
 
     if scene.canvas.viewbox.is_some() { header.set_viewbox(true); }
@@ -119,8 +118,7 @@ pub fn compile(scene: &Scene, compress: bool) -> io::Result<Vec<u8>> {
 // ── Def encoding ─────────────────────────────────────────────────────────────
 
 /// The flags byte of a version 3 gradient, then its transform when it has one.
-/// A reader of version 2 does not know the tags this follows, so a scene that
-/// gets here is written as version 3.
+/// A reader of version 2 does not know the tags this follows.
 fn write_gradient_space(out: &mut Vec<u8>, units: GradientUnits, spread: SpreadMethod, transform: &Option<Transform>, fr: f64) {
     crate::version::require(3);
     let t = transform.as_ref().filter(|t| !t.is_none());
@@ -237,24 +235,33 @@ fn encode_animations(scene: &Scene, out: &mut Vec<u8>, pool: &mut Vec<String>) {
     write_u8(out, scene.loop_mode.to_byte());
     write_u16(out, scene.animations.len() as u16);
     for track in &scene.animations {
-        let target_idx = intern_string(pool, &track.target_id);
-        write_u16(out, target_idx);
-        write_u8(out, track.property.to_byte());
-        if track.property.needs_v3() {
-            crate::version::require(3);
-        }
-        write_u16(out, track.keyframes.len() as u16);
-        for kf in &track.keyframes {
-            write_f32(out, kf.time);
-            write_f32(out, kf.value);
-            write_u8(out, kf.easing.to_byte());
-        }
+        write_untagged(out, |out| encode_track(track, out, pool));
+    }
+}
+
+fn encode_track(track: &msx_ast::AnimationTrack, out: &mut Vec<u8>, pool: &mut Vec<String>) {
+    let target_idx = intern_string(pool, &track.target_id);
+    write_u16(out, target_idx);
+    write_u8(out, track.property.to_byte());
+    if track.property.needs_v3() {
+        crate::version::require(3);
+    }
+    write_u16(out, track.keyframes.len() as u16);
+    for kf in &track.keyframes {
+        write_f32(out, kf.time);
+        write_f32(out, kf.value);
+        write_u8(out, kf.easing.to_byte());
     }
 }
 
 // ── Element encoding ─────────────────────────────────────────────────────────
 
+/// One element record, with its length (wire version 4).
 fn encode_element(elem: &Element, out: &mut Vec<u8>, pool: &mut Vec<String>) {
+    write_tagged(out, |o| encode_element_body(elem, o, pool));
+}
+
+fn encode_element_body(elem: &Element, out: &mut Vec<u8>, pool: &mut Vec<String>) {
     match elem {
         Element::Rect(e)     => encode_rect(e, out, pool),
         Element::Circle(e)   => encode_circle(e, out, pool),
@@ -490,7 +497,7 @@ fn encode_layer(e: &Layer, out: &mut Vec<u8>, pool: &mut Vec<String>) {
         | (((e.mask_type == msx_ast::MaskType::Alpha) as u8) << 3);
     write_u8(out, flags);
     write_u16(out, e.effects.len() as u16);
-    for fx in &e.effects { write_effect(out, fx); }
+    for fx in &e.effects { write_tagged(out, |o| write_effect(o, fx)); }
     write_u32(out, e.children.len() as u32);
     for child in &e.children { encode_element(child, out, pool); }
     // z_index: added after every pre-existing field, same "new field
@@ -546,14 +553,14 @@ mod tests {
     }
 
     #[test]
-    fn a_scene_that_uses_nothing_new_is_written_as_the_oldest_version() {
+    fn every_scene_is_written_as_the_current_version() {
         for compress in [false, true] {
-            assert_eq!(version_of(&compile(&basic_scene(), compress).unwrap()), crate::MIN_VERSION, "compress={compress}");
+            assert_eq!(version_of(&compile(&basic_scene(), compress).unwrap()), crate::VERSION, "compress={compress}");
         }
     }
 
     #[test]
-    fn fill_opacity_stroke_opacity_and_baseline_survive_and_need_version_3() {
+    fn fill_opacity_stroke_opacity_and_baseline_survive() {
         let mut style = Style::empty();
         style.fill = Some(Paint::Color(Color::rgb(1, 2, 3)));
         style.fill_opacity = Some(0.25);
@@ -564,7 +571,7 @@ mod tests {
         scene.elements.push(circle_with(style));
         for compress in [false, true] {
             let data = compile(&scene, compress).unwrap();
-            assert_eq!(version_of(&data), 3, "compress={compress}");
+            assert_eq!(version_of(&data), crate::VERSION, "compress={compress}");
             let back = crate::decode(&data).unwrap();
             let Element::Circle(c) = &back.elements[0] else { panic!("a circle") };
             assert!((c.style.fill_opacity.unwrap() - 0.25).abs() < 1e-6);
@@ -592,7 +599,7 @@ mod tests {
             let mut scene = Scene::new(Canvas::new(50.0, 50.0, Color::WHITE));
             scene.elements.push(circle_with(style.clone()));
             let data = compile(&scene, false).unwrap();
-            assert_eq!(version_of(&data), 3);
+            assert_eq!(version_of(&data), crate::VERSION);
             let back = crate::decode(&data).unwrap();
             let Element::Circle(c) = &back.elements[0] else { panic!("a circle") };
             assert_eq!(c.style.fill_opacity.is_some(), style.fill_opacity.is_some());
@@ -607,17 +614,17 @@ mod tests {
     }
 
     #[test]
-    fn a_v3_style_inside_a_group_or_a_clip_path_raises_the_version_too() {
+    fn a_v3_style_inside_a_group_or_a_clip_path_is_written_as_the_current_version() {
         let mut inner = Style::empty();
         inner.fill_opacity = Some(0.5);
         let mut scene = Scene::new(Canvas::new(50.0, 50.0, Color::WHITE));
         scene.elements.push(Element::Group(msx_ast::Group { id: None, transform: None, style: None, children: vec![circle_with(inner.clone())] }));
-        assert_eq!(version_of(&compile(&scene, false).unwrap()), 3);
+        assert_eq!(version_of(&compile(&scene, false).unwrap()), crate::VERSION);
         let mut clipped = Layer::new(vec![]).with_clip_path(vec![circle_with(inner)]);
         clipped.clip = true;
         let mut scene = Scene::new(Canvas::new(50.0, 50.0, Color::WHITE));
         scene.elements.push(Element::Layer(clipped));
-        assert_eq!(version_of(&compile(&scene, false).unwrap()), 3);
+        assert_eq!(version_of(&compile(&scene, false).unwrap()), crate::VERSION);
     }
 
     fn gradient_scene(def: Def) -> Scene {
@@ -631,19 +638,19 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_gradient_is_still_version_2_with_the_old_tags() {
+    fn a_plain_gradient_survives() {
         for def in [
             Def::LinearGradient(LinearGradient::new("l".into(), 0.0, 0.0, 1.0, 0.0, two_stops())),
             Def::RadialGradient(msx_ast::RadialGradient::new("r".into(), 0.5, 0.5, 0.5, 0.5, 0.5, two_stops())),
         ] {
             let data = compile(&gradient_scene(def.clone()), false).unwrap();
-            assert_eq!(version_of(&data), 2);
+            assert_eq!(version_of(&data), crate::VERSION);
             assert_eq!(format!("{:?}", crate::decode(&data).unwrap().defs), format!("{:?}", vec![def]));
         }
     }
 
     #[test]
-    fn gradient_units_spread_and_transform_survive_and_need_version_3() {
+    fn gradient_units_spread_and_transform_survive() {
         let m = Transform::Matrix(msx_ast::Matrix2D { a: 2.0, b: 0.5, c: -0.5, d: 2.0, e: 10.0, f: -4.0 });
         let lin = LinearGradient::new("l".into(), 10.0, 0.0, 90.0, 0.0, two_stops())
             .with_units(msx_ast::GradientUnits::UserSpace)
@@ -655,27 +662,27 @@ mod tests {
         for def in [Def::LinearGradient(lin), Def::RadialGradient(rad)] {
             for compress in [false, true] {
                 let data = compile(&gradient_scene(def.clone()), compress).unwrap();
-                assert_eq!(version_of(&data), 3, "compress={compress}");
+                assert_eq!(version_of(&data), crate::VERSION, "compress={compress}");
                 assert_eq!(format!("{:?}", crate::decode(&data).unwrap().defs), format!("{:?}", vec![def.clone()]), "compress={compress}");
             }
         }
     }
 
     #[test]
-    fn fr_alone_is_enough_for_version_3_and_survives() {
+    fn fr_survives_and_a_negative_fr_is_none() {
         let g = msx_ast::RadialGradient::new("r".into(), 0.5, 0.5, 0.5, 0.5, 0.5, two_stops()).with_fr(0.2);
         let data = compile(&gradient_scene(Def::RadialGradient(g.clone())), false).unwrap();
-        assert_eq!(version_of(&data), 3);
+        assert_eq!(version_of(&data), crate::VERSION);
         let back = crate::decode(&data).unwrap();
         let Def::RadialGradient(b) = &back.defs[0] else { panic!("radial") };
         assert!((b.fr - 0.2).abs() < 1e-6 && b.units == g.units && b.spread == g.spread);
-        // A negative fr is no fr: nothing needs version 3.
+        // A negative fr is no fr.
         let none = msx_ast::RadialGradient::new("r".into(), 0.5, 0.5, 0.5, 0.5, 0.5, two_stops()).with_fr(-1.0);
-        assert_eq!(version_of(&compile(&gradient_scene(Def::RadialGradient(none)), false).unwrap()), 2);
+        assert_eq!(version_of(&compile(&gradient_scene(Def::RadialGradient(none)), false).unwrap()), crate::VERSION);
     }
 
     #[test]
-    fn each_gradient_field_alone_is_enough_for_version_3() {
+    fn each_gradient_field_alone_survives() {
         let base = || LinearGradient::new("l".into(), 0.0, 0.0, 1.0, 0.0, two_stops());
         for g in [
             base().with_units(msx_ast::GradientUnits::UserSpace),
@@ -684,19 +691,19 @@ mod tests {
             base().with_transform(Transform::Scale { x: 2.0, y: 3.0 }),
         ] {
             let data = compile(&gradient_scene(Def::LinearGradient(g.clone())), false).unwrap();
-            assert_eq!(version_of(&data), 3);
+            assert_eq!(version_of(&data), crate::VERSION);
             assert_eq!(format!("{:?}", crate::decode(&data).unwrap().defs), format!("{:?}", vec![Def::LinearGradient(g)]));
         }
     }
 
     #[test]
-    fn the_version_of_one_compile_does_not_leak_into_the_next() {
+    fn every_compile_starts_from_the_current_version() {
         let mut style = Style::empty();
         style.stroke_opacity = Some(0.1);
         let mut v3 = Scene::new(Canvas::new(50.0, 50.0, Color::WHITE));
         v3.elements.push(circle_with(style));
-        assert_eq!(version_of(&compile(&v3, false).unwrap()), 3);
-        assert_eq!(version_of(&compile(&basic_scene(), false).unwrap()), 2);
+        assert_eq!(version_of(&compile(&v3, false).unwrap()), crate::VERSION);
+        assert_eq!(version_of(&compile(&basic_scene(), false).unwrap()), crate::VERSION);
     }
 
     #[test]
@@ -1141,7 +1148,7 @@ mod tests {
     }
 
     #[test]
-    fn a_track_on_a_style_channel_needs_version_3_and_the_others_do_not() {
+    fn tracks_on_style_and_geometry_channels_survive() {
         use msx_ast::{AnimatedProperty, AnimationTrack, Keyframe};
 
         let track = |property| AnimationTrack::new("circle", property, vec![Keyframe::linear(0.0, 0.0), Keyframe::linear(1.0, 255.0)]);
@@ -1149,7 +1156,7 @@ mod tests {
             let mut old = basic_scene();
             old.animations.push(track(AnimatedProperty::Opacity));
             old.animations.push(track(AnimatedProperty::ZIndex));
-            assert_eq!(version_of(&compile(&old, compress).unwrap()), crate::MIN_VERSION, "compress={compress}");
+            assert_eq!(version_of(&compile(&old, compress).unwrap()), crate::VERSION, "compress={compress}");
 
             for property in [
                 AnimatedProperty::FillR, AnimatedProperty::FillG, AnimatedProperty::FillB, AnimatedProperty::FillA,
@@ -1160,7 +1167,7 @@ mod tests {
                 scene.animations.push(track(AnimatedProperty::Opacity));
                 scene.animations.push(track(property));
                 let data = compile(&scene, compress).unwrap();
-                assert_eq!(version_of(&data), 3, "{property:?} compress={compress}");
+                assert_eq!(version_of(&data), crate::VERSION, "{property:?} compress={compress}");
                 let back = crate::decode(&data).unwrap();
                 assert_eq!(back.animations.len(), 2);
                 assert_eq!(back.animations[1].property, property);

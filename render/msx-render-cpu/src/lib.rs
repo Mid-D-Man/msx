@@ -12,6 +12,11 @@
 //! bounding box (see `gradient.rs`); SDF and splat gradient fills still use
 //! the flat average of the stops.
 
+// chunks_exact keeps the crate below the Rust version where as_chunks is
+// stable. Older clippy versions do not know the lint name.
+#![allow(unknown_lints)]
+#![allow(clippy::chunks_exact_to_as_chunks)]
+
 mod composite;
 mod effects;
 mod filter_graph;

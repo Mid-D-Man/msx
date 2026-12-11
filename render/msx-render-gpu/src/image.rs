@@ -175,6 +175,7 @@ impl ImagePipeline {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_one(
         &self,
         device: &wgpu::Device,

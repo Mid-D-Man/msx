@@ -26,7 +26,7 @@ A shape whose bounding box has no width or no height has nothing to map the grad
 
 ## Units, spread and transform
 
-Linear and radial gradients take three more keys, which work like SVG's `gradientUnits`, `spreadMethod` and `gradientTransform`. A gradient that sets any of them is written as binary version 3, and a gradient that sets none is written as before (see [Binary format](binary-format.md#versions)).
+Linear and radial gradients take three more keys, which work like SVG's `gradientUnits`, `spreadMethod` and `gradientTransform`. The binary format holds them from version 3 (see [Binary format](binary-format.md#versions)).
 
 | Field | Meaning | Default |
 |---|---|---|
