@@ -1,17 +1,7 @@
 // render/msx-render-gpu/src/effects.rs
-//! GPU post-processing effects for `Layer`. Currently: `Effect::Blur`,
-//! `Effect::BlurXY`, `Effect::ColorMatrix` and `Effect::Graph`, which
-//! `filter_graph.rs` runs.
-//!
-//! ## Still open
-//! `DropShadow`/`InnerShadow`/`OuterGlow`/`InnerGlow` all reuse this
-//! exact blur pass in msx-render-cpu's own architecture (tint-or-invert
-//! -> blur -> composite/clip) and would be the natural continuation —
-//! not attempted here. A `Layer` carrying one of those four renders
-//! today exactly as if that effect weren't present: `apply`'s
-//! `match` below simply has no arm for them (silently skipped, not
-//! silently wrong — msx-render-cpu already implements all five, so this
-//! is a GPU-parity gap, not a format gap).
+//! GPU post-processing effects for `Layer`: `Effect::Blur`, `Effect::BlurXY`
+//! and `Effect::ColorMatrix` here, `Effect::Graph` in `filter_graph.rs`, and
+//! the shadows and glows as graphs built by `shadow_graph.rs`.
 //!
 //! ## Architecture
 //! A real separable two-pass Gaussian blur (horizontal pass, then a
@@ -309,10 +299,10 @@ impl GpuEffects {
         GpuEffects { pipeline, bind_group_layout, sampler, color_pipeline, color_layout, graph: GpuFilterGraph::new(device) }
     }
 
-    /// Runs the blur and color matrix effects of `effects` in order. A blur
-    /// is a pair of passes (horizontal then vertical), a `BlurXY` skips the
-    /// axis whose amount is zero, and each effect reads the result of the one
-    /// before. Every other `Effect` variant is skipped (see this module's doc).
+    /// Runs `effects` in order, each reading the result of the one before. A
+    /// blur is a pair of passes (horizontal then vertical), and a `BlurXY`
+    /// skips the axis whose amount is zero. Graphs, shadows and glows run on
+    /// the filter graph pipeline.
     ///
     /// Returns `None`, touching neither `device` nor `queue`, when `effects`
     /// holds nothing this path runs, which is the common case (most layers
@@ -325,11 +315,9 @@ impl GpuEffects {
                 Effect::Blur { radius } => self.blur(device, queue, input_view, src.width(), src.height(), *radius as f32, *radius as f32),
                 Effect::BlurXY { rx, ry } => self.blur(device, queue, input_view, src.width(), src.height(), *rx as f32, *ry as f32),
                 Effect::ColorMatrix { values, linear } => Some(self.color_pass(device, queue, input_view, src.width(), src.height(), values, *linear)),
-                Effect::Graph(graph) => match current.as_ref() {
-                    Some(prev) => self.graph.apply(device, queue, prev, graph),
-                    None => self.graph.apply(device, queue, src, graph),
-                },
-                _ => None,
+                Effect::Graph(graph) => self.graph.apply(device, queue, current.as_ref().unwrap_or(src), graph),
+                other => crate::shadow_graph::shadow_graph(other)
+                    .and_then(|graph| self.graph.apply(device, queue, current.as_ref().unwrap_or(src), &graph)),
             };
             if next.is_some() {
                 current = next;

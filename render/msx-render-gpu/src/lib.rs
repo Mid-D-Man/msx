@@ -69,6 +69,7 @@ mod pipeline;
 mod sdf;
 mod sdf_shader;
 mod shader;
+mod shadow_graph;
 mod splat;
 mod splat_shader;
 mod target;

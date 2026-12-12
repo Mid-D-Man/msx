@@ -3,15 +3,7 @@
 //! (cleared to transparent, not the canvas background), then that buffer
 //! composites onto the parent target at the layer's opacity.
 //!
-//! ## Known gaps, flagged rather than hidden
-//!
-//! **`effects`: only `Effect::Blur`, `Effect::BlurXY` and `Effect::ColorMatrix` are applied on this path.**
-//! `msx-render-cpu` already has all five (`Blur`/`DropShadow`/
-//! `InnerShadow`/`OuterGlow`/`InnerGlow`); `DropShadow`/`InnerShadow`/
-//! `OuterGlow`/`InnerGlow` aren't wired up here yet — see `effects.rs`'s
-//! own module doc for the plan (all four reuse the same blur pass) and
-//! exactly what "not wired up" means today (silently skipped, not
-//! silently wrong).
+//! Every `Effect` runs on this path (see `effects.rs`).
 //!
 //! ## Blend modes
 //!

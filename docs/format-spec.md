@@ -633,22 +633,22 @@ The `TAG_END` sentinel is always written after the element stream, regardless of
 | `0x03` Line | `x1 y1 x2 y2` |
 | `0x04` Polyline | `[u32 count] [f32 x y]*` |
 | `0x05` Polygon | `[u32 count] [f32 x y]*` |
-| `0x06` Path | `[u32 cmd_count] [path_command]*` |
+| `0x06` Path | `[u32 cmd_bytes] [path_command]*`, then `[u32 d_bytes] [u8 d]*`: the byte length of the commands, the commands, and the source `d` text as UTF-8 for an exact round trip, outside the string pool |
 | `0x07` Text | `[u16 str_idx] [f32 x] [f32 y]` |
-| `0x08` Group | `[u32 child_count] [element]*` |
-| `0x09` Use | `[u16 href_str_idx] [f32 x] [f32 y]` |
+| `0x08` Group | `[u32 child_count] [element]*`, then the style block, empty for a group without a style |
+| `0x09` Use | `[u16 href_str_idx] [f32 x] [f32 y]`. No style block |
 | `0x0A` LinearGradient | `[u16 id_str_idx] [f32 x1 y1 x2 y2] [u16 stop_count] [stop]*` |
 | `0x0B` RadialGradient | `[u16 id_str_idx] [f32 cx cy r fx fy] [u16 stop_count] [stop]*` |
 | `0x0C` ConicGradient | `[u16 id_str_idx] [f32 cx cy angle] [u16 stop_count] [stop]*` |
 | `0x0D` Sdf | `[sdf_tree] [paint fill] [u8 has_stroke] ([paint stroke] [f32 stroke_width] if has_stroke)` — note: no style block, `fill`/`stroke` are direct paint fields |
 | `0x0E` Splat | `[f32 x y sigma_x sigma_y rotation] [u8 r g b a] [f32 opacity] [u8 has_fill] ([paint fill] if has_fill)` |
-| `0x0F` Layer | `[u8 blend_mode] [f32 opacity] [u8 clip] [u16 effect_count] [effect]* [u32 child_count] [element]* [f32 z_index]` — no style block |
+| `0x0F` Layer | `[u8 blend_mode] [f32 opacity] [u8 flags] [u16 effect_count] [effect]* [u32 child_count] [element]* [f32 z_index]`, then `[u32 count] [element]*` for the clip path when flags bit 1 is set, and `[u32 count] [element]*` for the mask when flags bit 2 is set. Flags: bit 0 `clip`, bit 1 clip path follows, bit 2 mask follows, bit 3 the mask is `alpha`. Bits 4 to 7 are unused, and a reader skips a layer that sets one. No style block |
 | `0x10` Shader | `[u16 id_str_idx source_ref_str_idx entry_point_str_idx] [u8 r g b a fallback_color] [u16 uniform_count] ([u16 name_str_idx] [uniform_value])*` |
 | `0x11` Image | `[media_source] [f32 x y width height] [u8 anchor]`, then the shared style block |
 | `0x12` Audio | `[u16 id_str_idx] [media_source]` — no style block, def only |
 | `0x13` LinearGradient (v3) | as `0x0A`, then `[u8 flags] [transform]?` |
 | `0x14` RadialGradient (v3) | as `0x0B`, then `[u8 flags] [transform]?` |
-| `0x15` Text on a path (v3) | as `0x07`, then `[u32 cmd_len] [path_command]*` as in `0x06` and `[f32 start_offset]`, and last the shared style block. A reader older than version 3 stops at the unknown tag instead of drawing the text flat |
+| `0x15` Text on a path (v3) | as `0x07`, then `[u32 cmd_bytes] [path_command]*` as in `0x06` and `[f32 start_offset]`, and last the shared style block. A reader older than version 3 stops at the unknown tag instead of drawing the text flat |
 
 The flags byte of `0x13` and `0x14`: bit 0 is set for `user_space` units, bits 1 and 2 hold the spread (0 pad, 1 reflect, 2 repeat, 3 is invalid), bit 3 says that a transform follows, in the same encoding as an element transform, and bit 4 (radial only) says that an `f32` focal radius follows the transform. A linear gradient with bit 4 set is invalid. The other bits are 0. A gradient that uses none of these, with no `fr` either, is written with `0x0A` or `0x0B`, so its bytes and the file version are as before.
 
@@ -848,6 +848,7 @@ The track layout does not change for the style channels. Bytes 7 to 27 need vers
   bit 7 = a second presence byte follows (ext_present2)
 [u8  ext_present2]          if ext_present.bit7
   bit 0 = word_spacing present
+  bits 1 to 7 unused: a reader skips the record that sets one
 [f32 fill_opacity]          if ext_present.bit0
 [f32 stroke_opacity]        if ext_present.bit1
 [u16 dominant_baseline_str_idx]  if ext_present.bit2
@@ -862,7 +863,7 @@ One flag bit covers each group of fields, so a field that the source left unset 
 
 `fill_opacity`, `stroke_opacity`, `dominant_baseline`, `letter_spacing`, `word_spacing`, `text_decoration`, `font_style` and `writing_mode` are stored in the extension block, which exists from version 3 on. The first presence byte has no free bit left, so bit 7 of it says that a second presence byte follows, and `word_spacing` is its bit 0. A scene that sets none of the keys of the second byte has no second byte, so its bytes do not change. Bit 7 of `present_flags` is set when any of them is set, even when neither `hidden` nor `display_none` is, and `vis_display_flags` then carries bit 2. Files written before version 3 have no such block and decode with those eight keys unset. A `text_decoration` of `none` is stored as a zero byte, so it stays set. An unset key has no presence bit and decodes to `None`. A value of `fill_opacity` or `stroke_opacity` above 1 or below 0 is held to the range 0 to 1 when drawn.
 
-Note: `Sdf` and `Layer` don't have a style block at all — `Sdf` has direct `fill`/`stroke` paint fields instead (see its geometry-fields row above), and `Layer` has no fill/stroke concept at all (it's a compositing group, not a drawable shape).
+Note: `Sdf`, `Layer`, `Splat` and `Use` don't have a style block at all — `Sdf` has direct `fill`/`stroke` paint fields instead (see its geometry-fields row above), and `Layer` has no fill/stroke concept at all (it's a compositing group, not a drawable shape).
 
 ### Paint Encoding
 

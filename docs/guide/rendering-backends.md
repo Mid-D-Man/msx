@@ -25,7 +25,7 @@ The CPU renderer rasterizes with `tiny-skia`, and evaluates signed distance fiel
 | Signed distance fields | omitted | yes | yes |
 | Gaussian splats | approximated | yes | yes |
 | Layer opacity and blend modes | yes, see below | yes | yes |
-| Layer effects | all eight | all eight | `blur`, `blur_xy`, `color_matrix` and `graph` |
+| Layer effects | all eight | all eight | all eight |
 | Layer `clip` | not enforced | not documented | not documented |
 | Layer `clip_path` | `clipPath` element | antialiased mask | mask texture, hard edges |
 | Layer `mask` | `mask` element | buffer scaled by luminance or alpha | texture multiplied by luminance or alpha |
@@ -57,7 +57,7 @@ Where a gradient is not interpolated, the paint is the average of its stops. Tha
 - Text is drawn from the same embedded Noto Sans outlines as on the CPU renderer. Shape and text edges are not antialiased.
 - A shader fill runs for real on shapes, SDF nodes, splats and shapes inside layers. Shader strokes fall back to the flat color, and a shape's `opacity` is not multiplied into the shader output.
 - When the shader file cannot be read, the GPU renderer paints `fallback_color` and prints a line on the standard error stream.
-- Layers composite in an isolated buffer with all twelve blend modes, and `blur`, `blur_xy`, `color_matrix` and `graph` are the effects implemented. The shadows and the glows are skipped.
+- Layers composite in an isolated buffer with all twelve blend modes, and every effect runs. The shadows and the glows run as filter graphs, see "GPU shadows and glows" below.
 - A caller that cannot block, which means a browser, uses `GpuRenderer::new_async` or `GpuRenderer::from_device` to build the renderer, and `render_to_frame` to draw into a texture that stays on the GPU. `render_with_shader_dir` is `render_to_frame` followed by a read back. `register_shader_source` hands the renderer the WGSL of a shader by path, and it is consulted before the file system, because a browser has no files. See [Browser package](browser.md#webgpu).
 - A machine with no adapter gets a clear error from the CLI and not a crash.
 
@@ -82,6 +82,21 @@ The order of the nodes, the color space of each node, the regions, and what a no
 An empty graph, or one that does not validate, is left out and the layer shows as if it had no graph.
 
 The tests in `filter_graph.rs` draw the same scene through the CPU renderer and the GPU renderer and compare every pixel. The scene is two rectangles on whole pixels, so the two renderers draw the same layer and only the filter differs. Flood, offset, color matrix, component transfer, composite (all six operators), blend, merge, morphology, tile and displacement match within 6 levels. Turbulence (both kinds, one to four octaves, stitched in a region, with an origin, seed 0) matches within 3, and lighting (diffuse and specular under distant, point, spot and cone lights, in both color spaces, with a flipped scale, in a region, and with a spot that points at itself) within 4. A box blur kernel matches within 2 levels. A blur matches within 40 levels at the worst pixel and 3 on average, from the box approximation. A sharpening kernel matches within 26 levels, because its gain of up to 9 multiplies the one level by which the two renderers draw the layer itself.
+
+### Golden images
+
+`tests/golden/png` holds what the CPU renderer draws for each frozen source in `tests/golden/source`, at the canvas size and at time zero. `render/msx-render-cpu/tests/golden.rs` renders every source again and compares straight RGBA pixels. A pixel counts as changed when a channel moves by more than 3 levels, and an image fails when more than 0.1 percent of its pixels changed. The failure lists each image with its changed pixel count and the largest change. A deliberate rendering change is accepted with `MSX_BLESS=1 cargo test -p msx-render-cpu --test golden`, which rewrites the images. The sources load files such as images relative to `tests/golden/source`, so `tests/golden/source/assets` holds a copy of what they reference. Shaders draw their fallback color on the CPU, so the shader files are not copied.
+
+### GPU shadows and glows
+
+`shadow_graph.rs` turns `drop_shadow`, `inner_shadow`, `outer_glow` and `inner_glow` into filter graphs that follow the steps of the CPU effects, in sRGB, and the GPU runs them on the graph pipeline:
+
+- `drop_shadow`: the layer alpha moved by the offset, rounded to whole pixels as on the CPU, filled with the color at the effect opacity, blurred, and the layer merged over it.
+- `outer_glow`: the layer alpha filled with the color, dilated by the spread rounded to whole pixels when the spread is above zero, blurred, and the layer merged over it.
+- `inner_shadow`: one minus the layer alpha, moved by the offset (what moves in from outside the layer is transparent), blurred, filled with the color, kept where the layer has alpha, and merged over the layer.
+- `inner_glow`: as `inner_shadow` without the offset.
+
+A blur radius of zero adds no blur node. The tests in `shadow_graph.rs` draw each effect through both renderers and compare every pixel. Without a blur the pictures match within 1 level. With a blur they differ by up to 5 levels at the soft edges, because the CPU blurs with three box passes from a deviation of 2 up while the GPU uses a true Gaussian. The graph dilation window runs from the radius before a pixel to one less after it, while the CPU dilation is the same on both sides, so the glow adds a dilation by one and a move back by one pixel to match it. At the right and bottom edges of the canvas that move leaves one transparent row.
 
 ## Choosing a renderer
 
