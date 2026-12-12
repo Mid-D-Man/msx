@@ -47,6 +47,8 @@ export class MsxGpu {
   static readonly supported: boolean;
   /** Rejects when WebGPU is missing or refuses, so the caller can use the CPU instead. */
   static create(canvas: HTMLCanvasElement): Promise<MsxGpu>;
+  /** Whether the edges of shapes and text are antialiased. On by default. */
+  antialias: boolean;
   /** Gives the renderer the WGSL of one shader, under the `source_ref` the scene uses. */
   addShader(path: string, wgsl: string): void;
   /** Fetches every shader of the scene, relative to `baseUrl`, and adds it. */

@@ -103,7 +103,7 @@ Parity work stopped at version 45, in December 2026, ahead of the 1.0 format fre
 | Style inherited from a group | Yes | No | No |
 | `viewbox` block | Yes | No | No |
 | Layer effects | All | All | All |
-| Edge antialiasing | Yes | Yes | No |
+| Edge antialiasing | Yes | Yes | Yes, four samples |
 
 Imported files do not depend on the rows marked No, because the importer writes explicit style on every shape and a single wrapper transform.
 

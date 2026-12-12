@@ -27,7 +27,7 @@ The CPU renderer rasterizes with `tiny-skia`, and evaluates signed distance fiel
 | Layer opacity and blend modes | yes, see below | yes | yes |
 | Layer effects | all eight | all eight | all eight |
 | Layer `clip` | not enforced | not documented | not documented |
-| Layer `clip_path` | `clipPath` element | antialiased mask | mask texture, hard edges |
+| Layer `clip_path` | `clipPath` element | antialiased mask | antialiased mask texture |
 | Layer `mask` | `mask` element | buffer scaled by luminance or alpha | texture multiplied by luminance or alpha |
 | Viewbox | yes | no | no |
 | Keyframe animation | static frames | GIF | GIF |
@@ -54,7 +54,7 @@ Where a gradient is not interpolated, the paint is the average of its stops. Tha
 
 - Elements draw in document order. Neighboring elements of one kind (vector shape, shader fill, `sdf` node, splat, image) share one draw, and a new draw starts when the kind changes.
 - Shapes, text and gradients share one vertex batch. A gradient is evaluated per fragment from its bounding box, so it interpolates on fills and strokes, and a gradient holds at most 32 stops. A longer list is resampled to 32 evenly spaced stops, which softens any hard stop past that limit.
-- Text is drawn from the same embedded Noto Sans outlines as on the CPU renderer. Shape and text edges are not antialiased.
+- Text is drawn from the same embedded Noto Sans outlines as on the CPU renderer. Shape and text edges are antialiased with four samples per pixel, see "GPU edge antialiasing" below.
 - A shader fill runs for real on shapes, SDF nodes, splats and shapes inside layers. Shader strokes fall back to the flat color, and a shape's `opacity` is not multiplied into the shader output.
 - When the shader file cannot be read, the GPU renderer paints `fallback_color` and prints a line on the standard error stream.
 - Layers composite in an isolated buffer with all twelve blend modes, and every effect runs. The shadows and the glows run as filter graphs, see "GPU shadows and glows" below.
@@ -86,6 +86,14 @@ The tests in `filter_graph.rs` draw the same scene through the CPU renderer and 
 ### Golden images
 
 `tests/golden/png` holds what the CPU renderer draws for each frozen source in `tests/golden/source`, at the canvas size and at time zero. `render/msx-render-cpu/tests/golden.rs` renders every source again and compares straight RGBA pixels. A pixel counts as changed when a channel moves by more than 3 levels, and an image fails when more than 0.1 percent of its pixels changed. The failure lists each image with its changed pixel count and the largest change. A deliberate rendering change is accepted with `MSX_BLESS=1 cargo test -p msx-render-cpu --test golden`, which rewrites the images. The sources load files such as images relative to `tests/golden/source`, so `tests/golden/source/assets` holds a copy of what they reference. Shaders draw their fallback color on the CPU, so the shader files are not copied.
+
+### GPU edge antialiasing
+
+Shapes, text and shader filled shapes are tessellated into triangles, and a triangle edge on a single sample target is either in or out of a pixel. The passes that draw this geometry therefore draw into a four sample scratch texture and resolve it into the target. A pass that starts from a picture already on the target first copies it into every sample, so pixels no shape touches come back unchanged and only the edges get partial coverage. A pass that clears the target and has nothing to draw stays a plain pass.
+
+The same passes draw the shapes of a layer, so layer buffers, `clip_path` masks and the root target all get soft edges. SDF nodes and splats already shade their own edges, an image is a textured rectangle, and layer composites cover whole pixels, so none of those use samples. The shader fill pass of an SDF node or a splat draws into a scratch color target and also stays single sample.
+
+`GpuRenderer::set_antialiasing(false)` turns it off, `msx rasterize-gpu --no-antialias` and `msx animate-gpu --no-antialias` do the same from the command line, and `MsxGpu.antialias = false` in the browser package. Each multisampled pass costs one copy of the target into the scratch texture and four samples of fill, which is why a scene with many separate runs of shapes is where it shows. The tests in `msaa.rs` check that edges get partial pixels, that pixels away from an edge do not change, that a later pass keeps what an earlier one drew, that a shader filled shape is softened too, and that the result is closer to the CPU picture than the hard edged one.
 
 ### GPU shadows and glows
 

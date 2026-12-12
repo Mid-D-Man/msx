@@ -58,6 +58,10 @@ enum Command {
         /// uniform — see msx-render-gpu's shader.rs for the convention.
         #[arg(long, default_value_t = 0.0)]
         time: f64,
+        /// Draw shape and text edges with one sample per pixel instead of
+        /// four.
+        #[arg(long)]
+        no_antialias: bool,
     },
     /// Sample an animated .msx file's timeline (msx-anim) and export it as
     /// a looping animated GIF via msx-render-cpu. Errors if the scene has
@@ -101,6 +105,10 @@ enum Command {
         /// default infinite loop.
         #[arg(long)]
         no_loop: bool,
+        /// Draw shape and text edges with one sample per pixel instead of
+        /// four.
+        #[arg(long)]
+        no_antialias: bool,
     },
     /// Import an SVG file and write it as editable .msx source. Anything in
     /// the SVG that MSX cannot express yet is listed as a warning on stderr.
@@ -150,11 +158,11 @@ fn main() {
         Command::Compile { input, output, no_compress } => cmd_compile(input, output, *no_compress),
         Command::Rasterize { input, output } => cmd_rasterize(input, output.as_deref()),
         #[cfg(feature = "gpu")]
-        Command::RasterizeGpu { input, output, time } => cmd_rasterize_gpu(input, output.as_deref(), *time),
+        Command::RasterizeGpu { input, output, time, no_antialias } => cmd_rasterize_gpu(input, output.as_deref(), *time, *no_antialias),
         Command::Animate { input, output, fps, background } => cmd_animate(input, output.as_deref(), *fps, background.as_deref()),
         #[cfg(feature = "gpu")]
-        Command::AnimateGpu { input, output, fps, duration, no_loop } =>
-            cmd_animate_gpu(input, output.as_deref(), *fps, *duration, *no_loop),
+        Command::AnimateGpu { input, output, fps, duration, no_loop, no_antialias } =>
+            cmd_animate_gpu(input, output.as_deref(), *fps, *duration, *no_loop, *no_antialias),
         Command::Import { input, output } => cmd_import(input, output.as_deref()),
         Command::Info { input } => cmd_info(input),
         Command::Validate { input } => cmd_validate(input),
@@ -232,9 +240,10 @@ fn cmd_rasterize(input: &Path, output: Option<&Path>) -> Result<(), String> {
 /// crash — a machine with no GPU and no software fallback driver
 /// installed is an expected, diagnosable situation, not a bug.
 #[cfg(feature = "gpu")]
-fn cmd_rasterize_gpu(input: &Path, output: Option<&Path>, time: f64) -> Result<(), String> {
+fn cmd_rasterize_gpu(input: &Path, output: Option<&Path>, time: f64, no_antialias: bool) -> Result<(), String> {
     let scene = load_scene(input)?;
-    let renderer = msx_render_gpu::GpuRenderer::new().map_err(|e| format!("GPU renderer unavailable: {e}"))?;
+    let mut renderer = msx_render_gpu::GpuRenderer::new().map_err(|e| format!("GPU renderer unavailable: {e}"))?;
+    renderer.set_antialiasing(!no_antialias);
 
     let base_dir = input.parent().unwrap_or_else(|| Path::new("."));
     let mut target = RenderTarget::new(
@@ -380,6 +389,7 @@ fn cmd_animate_gpu(
     fps: u32,
     duration: Option<f64>,
     no_loop: bool,
+    no_antialias: bool,
 ) -> Result<(), String> {
     if fps == 0 {
         return Err("--fps must be greater than 0".to_string());
@@ -404,7 +414,8 @@ fn cmd_animate_gpu(
         }
     };
 
-    let renderer = msx_render_gpu::GpuRenderer::new().map_err(|e| format!("GPU renderer unavailable: {e}"))?;
+    let mut renderer = msx_render_gpu::GpuRenderer::new().map_err(|e| format!("GPU renderer unavailable: {e}"))?;
+    renderer.set_antialiasing(!no_antialias);
     let frame_dt = 1.0 / fps as f64;
     let count = (duration / frame_dt).round().max(1.0) as u32;
 

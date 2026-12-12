@@ -119,7 +119,7 @@ pub(crate) fn draw_sdf_shader_fill(
     let color_target = OffscreenTarget::new(device, canvas_u.0, canvas_u.1, scratch_usage);
     clear_transparent(encoder, &color_target.view);
 
-    match ctx.shader_pipeline.draw(device, encoder, &color_target.view, ctx.shader_base_dir, &shape, ctx.time) {
+    match ctx.shader_pipeline.draw(device, encoder, &color_target.view, None, ctx.shader_base_dir, &shape, ctx.time) {
         // Pass 3: multiply color × mask into the real destination.
         Ok(()) => ctx.composite.composite(device, encoder, view, &color_target.view, &mask_target.view),
         Err(e) => {

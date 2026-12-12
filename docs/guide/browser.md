@@ -48,6 +48,7 @@ The canvas path is the default because the CPU renderer draws signed distance fi
 | `toSource()`, `compile()` | The scene as `.msx` text or as compressed binary |
 | `free()` | Releases the scene held in the module |
 | `MsxGpu.supported`, `MsxGpu.create(canvas)` | Whether the browser has WebGPU, and a canvas bound to the GPU renderer. `create` rejects when WebGPU is missing or refuses |
+| `MsxGpu.antialias` | Whether the edges of shapes and text are drawn with four samples per pixel. True by default |
 | `gpu.addShader(path, wgsl)`, `gpu.loadShaders(scene, baseUrl)`, `gpu.draw(scene, t)` | Hand over shader source, fetch the shaders of a scene, draw a frame |
 | `new MsxPlayer(scene, target, options)` | Plays into a canvas or, with `renderer: 'svg'`, into an element, or with `renderer: 'gpu'` and a `gpu` option, through an `MsxGpu`. Options are `speed`, `loop`, `autoplay` and `onframe` |
 | `<msx-view>` | Attributes `src`, `renderer` (`canvas`, `svg` or `gpu`), `speed`, `loop` and `paused`. Fires `msx-load`, `msx-error` and, when `gpu` was asked for and not available, `msx-fallback` |

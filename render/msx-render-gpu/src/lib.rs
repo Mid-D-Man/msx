@@ -63,6 +63,7 @@ mod gradient;
 mod image;
 mod layer;
 mod masked_shader_composite;
+mod msaa;
 #[cfg(test)]
 mod paint_tests;
 mod pipeline;
@@ -146,6 +147,18 @@ impl GpuRenderer {
         &self.context.device
     }
 
+    /// Whether the edges of shapes and text are antialiased, which is the
+    /// default. Four samples per pixel on the passes that draw tessellated
+    /// geometry.
+    pub fn antialiasing(&self) -> bool {
+        self.vector_pipeline.antialias()
+    }
+
+    /// Turns edge antialiasing on or off.
+    pub fn set_antialiasing(&mut self, on: bool) {
+        self.vector_pipeline.set_antialias(on);
+    }
+
     pub fn queue(&self) -> &wgpu::Queue {
         &self.context.queue
     }
@@ -155,7 +168,7 @@ impl GpuRenderer {
         let vector_pipeline = VectorPipeline::new(&context.device, format);
         let sdf_pipeline = SdfPipeline::new(&context.device, format);
         let splat_pipeline = SplatPipeline::new(&context.device, format);
-        let shader_pipeline = ShaderFillPipeline::new(&context.device, format);
+        let shader_pipeline = ShaderFillPipeline::new(&context.device, format, vector_pipeline.msaa());
         let masked_shader_composite = MaskedShaderComposite::new(&context.device, format);
         let layer_compositor = LayerCompositor::new(&context.device, format);
         let image_pipeline = ImagePipeline::new(&context.device, format);
@@ -189,12 +202,10 @@ impl GpuRenderer {
         let width  = scene.canvas.width.round().max(1.0) as u32;
         let height = scene.canvas.height.round().max(1.0) as u32;
 
-        // RENDER_ATTACHMENT so every pipeline in this crate can draw into
-        // it, COPY_SRC so read_back can copy it out to a buffer for CPU
-        // readback — nothing ever samples the top-level target itself
-        // (unlike layer.rs's per-layer buffer below), so no
-        // TEXTURE_BINDING here.
-        let offscreen = OffscreenTarget::new(&self.context.device, width, height, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        // RENDER_ATTACHMENT so every pipeline in this crate can draw into it,
+        // COPY_SRC so read_back can copy it out for CPU readback, and
+        // TEXTURE_BINDING so a multisampled pass can copy it in.
+        let offscreen = OffscreenTarget::new(&self.context.device, width, height, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING);
 
         let bg = scene.canvas.background;
         let clear_color = wgpu::Color {

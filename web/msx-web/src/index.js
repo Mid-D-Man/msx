@@ -167,6 +167,15 @@ export class MsxGpu {
     return new MsxGpu(await RawGpu.create(canvas));
   }
 
+  /** Whether the edges of shapes and text are antialiased. On by default. */
+  get antialias() {
+    return this.#raw.antialias;
+  }
+
+  set antialias(on) {
+    this.#raw.antialias = Boolean(on);
+  }
+
   /** Gives the renderer the WGSL of one shader, under the `source_ref` the scene uses. */
   addShader(path, wgsl) {
     this.#raw.addShader(path, wgsl);

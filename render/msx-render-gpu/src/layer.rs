@@ -1048,18 +1048,19 @@ fn draw_run(
     time: f32,
 ) {
     let (geometry, shader_shapes) = vector::tessellate_elements_with_shaders_in(run, transform, canvas, defs, index);
+    let size = (canvas.0 as u32, canvas.1 as u32);
 
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("msx render-ordered run encoder"),
     });
     match clear {
-        Some(color) => vector_pipeline.draw(device, &mut encoder, view, &geometry, color),
-        None => vector_pipeline.draw_loaded(device, &mut encoder, view, &geometry),
+        Some(color) => vector_pipeline.draw(device, &mut encoder, view, size, &geometry, color),
+        None => vector_pipeline.draw_loaded(device, &mut encoder, view, size, &geometry),
     }
     for shape in &shader_shapes {
-        if let Err(e) = shader_pipeline.draw(device, &mut encoder, view, shader_base_dir, shape, time) {
+        if let Err(e) = shader_pipeline.draw(device, &mut encoder, view, Some(size), shader_base_dir, shape, time) {
             eprintln!("msx-render-gpu: {e} — falling back to fallback_color");
-            vector_pipeline.draw_fallback_fill(device, &mut encoder, view, &shape.vertices, &shape.indices, shape.shader.fallback_color);
+            vector_pipeline.draw_fallback_fill(device, &mut encoder, view, size, &shape.vertices, &shape.indices, shape.shader.fallback_color);
         }
     }
     sdf_pipeline.draw_all_elements(
@@ -1121,7 +1122,7 @@ pub(crate) fn render_ordered(
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("msx render-ordered initial clear"),
         });
-        vector_pipeline.draw(device, &mut encoder, view, &empty, initial_clear);
+        vector_pipeline.draw(device, &mut encoder, view, (target.width(), target.height()), &empty, initial_clear);
         queue.submit(std::iter::once(encoder.finish()));
     }
 

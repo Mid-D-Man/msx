@@ -53,10 +53,10 @@ Writes a PNG from the CPU renderer. The default output is the input name with `.
 ## rasterize-gpu
 
 ```bash
-msx rasterize-gpu <input> [-o <output>] [--time <seconds>]
+msx rasterize-gpu <input> [-o <output>] [--time <seconds>] [--no-antialias]
 ```
 
-Writes a PNG from the GPU renderer, the one path that runs shader fills. `--time` sets the shader `time` uniform and defaults to 0. When no GPU adapter exists, the command stops with an error message.
+Writes a PNG from the GPU renderer, the one path that runs shader fills. `--time` sets the shader `time` uniform and defaults to 0. Shape and text edges are drawn with four samples per pixel, and `--no-antialias` draws them with one. When no GPU adapter exists, the command stops with an error message.
 
 ## animate
 
@@ -69,10 +69,10 @@ Samples the keyframe timeline on the CPU and writes a looping GIF. `--fps` defau
 ## animate-gpu
 
 ```bash
-msx animate-gpu <input> [-o <output>] [--fps <n>] [--duration <seconds>] [--no-loop]
+msx animate-gpu <input> [-o <output>] [--fps <n>] [--duration <seconds>] [--no-loop] [--no-antialias]
 ```
 
-Samples both the keyframe timeline and the shader clock at the same time for every frame. `--duration` is required unless the scene has keyframe tracks to take a length from. `--no-loop` writes a GIF that plays once.
+Samples both the keyframe timeline and the shader clock at the same time for every frame. `--duration` is required unless the scene has keyframe tracks to take a length from. `--no-loop` writes a GIF that plays once. `--no-antialias` is the same switch as for `rasterize-gpu`.
 
 ## info
 

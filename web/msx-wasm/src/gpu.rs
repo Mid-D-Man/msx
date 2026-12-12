@@ -85,6 +85,18 @@ impl MsxGpu {
         msx_render_gpu::register_shader_source(path, wgsl);
     }
 
+    /// Whether the edges of shapes and text are antialiased, which is the
+    /// default.
+    #[wasm_bindgen(getter)]
+    pub fn antialias(&self) -> bool {
+        self.renderer.antialiasing()
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_antialias(&mut self, on: bool) {
+        self.renderer.set_antialiasing(on);
+    }
+
     /// Draws the frame at `t` seconds of elapsed time, and resizes the canvas
     /// to the scene when they differ.
     pub fn draw(&mut self, scene: &MsxScene, t: f64) -> Result<(), JsValue> {

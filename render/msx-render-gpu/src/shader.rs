@@ -81,8 +81,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use msx_ast::{ShaderDef, ShaderUniformValue};
+
+use crate::msaa::{Msaa, SAMPLES};
 
 /// One tessellated shape whose *fill* resolved to a `Def::Shader`,
 /// collected by `vector::tessellate_scene_with_shaders` instead of being
@@ -99,7 +102,7 @@ pub(crate) struct PendingShaderShape {
 /// source file and entry point — two defs pointing at the same file/
 /// entry point (or the same def referenced by multiple elements) share
 /// one compiled pipeline rather than rebuilding per shape per frame.
-type PipelineKey = (PathBuf, String);
+type PipelineKey = (PathBuf, String, bool);
 
 thread_local! {
     /// WGSL text a caller handed over, keyed by the path the renderer would
@@ -135,6 +138,7 @@ pub(crate) struct ShaderFillPipeline {
     bind_group_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     target_format: wgpu::TextureFormat,
+    msaa: Arc<Msaa>,
     // `Renderer::render` takes `&self` (msx-render-core's shared trait,
     // used identically by the CPU/SVG backends too — not something this
     // one crate can unilaterally change), but a pipeline cache is
@@ -146,7 +150,7 @@ pub(crate) struct ShaderFillPipeline {
 }
 
 impl ShaderFillPipeline {
-    pub(crate) fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat, msaa: Arc<Msaa>) -> Self {
         let vertex_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("msx shader-fill vertex module"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/shader_fill_vertex.wgsl").into()),
@@ -178,7 +182,7 @@ impl ShaderFillPipeline {
             push_constant_ranges: &[],
         });
 
-        ShaderFillPipeline { vertex_module, bind_group_layout, pipeline_layout, target_format, cache: RefCell::new(HashMap::new()) }
+        ShaderFillPipeline { vertex_module, bind_group_layout, pipeline_layout, target_format, msaa, cache: RefCell::new(HashMap::new()) }
     }
 
     /// Draws one shader-filled shape. Returns `Err` (never panics) if
@@ -193,6 +197,7 @@ impl ShaderFillPipeline {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
+        size: Option<(u32, u32)>,
         base_dir: &Path,
         shape: &PendingShaderShape,
         time: f32,
@@ -202,13 +207,15 @@ impl ShaderFillPipeline {
         }
 
         let resolved_path = base_dir.join(&shape.shader.source_ref);
-        let key: PipelineKey = (resolved_path.clone(), shape.shader.entry_point.clone());
+        // `size` is the size of the texture behind `view` when edges are antialiased.
+        let size = size.filter(|_| self.msaa.enabled());
+        let key: PipelineKey = (resolved_path.clone(), shape.shader.entry_point.clone(), size.is_some());
 
         if !self.cache.borrow().contains_key(&key) {
             let source = load_source(&resolved_path).map_err(|e| {
                 format!("shader def '{}': failed to read source_ref '{}' (resolved to {}): {}", shape.shader.id, shape.shader.source_ref, resolved_path.display(), e)
             })?;
-            let pipeline = self.build_pipeline(device, &source, &shape.shader.entry_point);
+            let pipeline = self.build_pipeline(device, &source, &shape.shader.entry_point, if size.is_some() { SAMPLES } else { 1 });
             self.cache.borrow_mut().insert(key.clone(), pipeline);
         }
         let cache = self.cache.borrow();
@@ -246,14 +253,22 @@ impl ShaderFillPipeline {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() }],
         });
 
+        let scratch = size.map(|size| self.msaa.scratch(device, size));
+        if let Some(scratch) = &scratch {
+            self.msaa.copy_in(device, encoder, view, scratch);
+        }
+        let attachment = match &scratch {
+            Some(scratch) => wgpu::RenderPassColorAttachment {
+                view: scratch,
+                depth_slice: None,
+                resolve_target: Some(view),
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard },
+            },
+            None => wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } },
+        };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("msx shader-fill pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-            })],
+            color_attachments: &[Some(attachment)],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -268,7 +283,7 @@ impl ShaderFillPipeline {
         Ok(())
     }
 
-    fn build_pipeline(&self, device: &wgpu::Device, fragment_source: &str, entry_point: &str) -> wgpu::RenderPipeline {
+    fn build_pipeline(&self, device: &wgpu::Device, fragment_source: &str, entry_point: &str, samples: u32) -> wgpu::RenderPipeline {
         let fragment_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("msx shader-fill user fragment module"),
             source: wgpu::ShaderSource::Wgsl(fragment_source.to_owned().into()),
@@ -301,7 +316,7 @@ impl ShaderFillPipeline {
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
             multiview: None,
             cache: None,
         })
