@@ -1,0 +1,111 @@
+# .github/workflows/web-lab.yml
+#
+# Publishes the device lab (web/msx-web/lab) as its own small site, so any
+# phone or desktop browser can open it and run the tests with no install.
+# It deploys to the Cloudflare Pages project msx-lab with the same two
+# secrets cloudflare-pages.yml uses, and uploads the site as an artifact in
+# any case. Manual only. See docs/guide/browser.md, section "The device lab".
+
+name: Web lab
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  deployments: write
+
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout MSX
+        uses: actions/checkout@v4
+
+      - name: Checkout MBFA (sibling path dependency)
+        run: |
+          git clone --depth 1 "https://github.com/Mid-D-Man/mbfa.git" \
+            "$(dirname "$GITHUB_WORKSPACE")/mbfa"
+          git config --global --add safe.directory \
+            "$(dirname "$GITHUB_WORKSPACE")/mbfa"
+
+      - name: Checkout DixScript (sibling path dependency)
+        run: |
+          PARENT=$(dirname "$GITHUB_WORKSPACE")
+          git clone --depth 1 "https://github.com/Mid-D-Man/DixScript-Rust.git" \
+            "$PARENT/DixScript-Rust"
+          git config --global --add safe.directory "$PARENT/DixScript-Rust"
+          ln -s "$PARENT/DixScript-Rust/dixscript" "$PARENT/dixscript"
+
+      - name: Install Rust stable with the wasm target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: msx-web-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}
+          restore-keys: msx-web-v1-
+
+      - name: Install wasm-bindgen CLI at the locked version
+        run: |
+          [ -f Cargo.lock ] || cargo generate-lockfile
+          V=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, "", $0); print; exit }' Cargo.lock)
+          echo "wasm-bindgen $V"
+          curl -sSfL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$V/wasm-bindgen-$V-x86_64-unknown-linux-musl.tar.gz" | tar xz
+          sudo mv "wasm-bindgen-$V-x86_64-unknown-linux-musl/wasm-bindgen" /usr/local/bin/
+
+      - name: Build the web package
+        run: sh scripts/web/build.sh
+
+      - name: Stage the lab
+        run: sh scripts/lab/stage.sh lab-site
+
+      - name: Run the lab in headless Firefox
+        run: |
+          pip install selenium
+          python3 scripts/lab/headless.py lab-site lab-report.txt
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: msx-lab-report
+          path: lab-report.txt
+          if-no-files-found: ignore
+
+      - name: Upload the site
+        uses: actions/upload-artifact@v4
+        with:
+          name: msx-lab-site
+          path: lab-site
+
+      - name: Create the Cloudflare Pages project
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken:    ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId:   ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command:     pages project create msx-lab --production-branch=main
+        continue-on-error: true
+
+      - name: Deploy to Cloudflare Pages
+        id: deploy
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken:    ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId:   ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command:     pages deploy lab-site --project-name=msx-lab
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Summary
+        run: |
+          echo "## MSX web lab" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Open on the phone: ${{ steps.deploy.outputs.deployment-url }}/lab/" >> $GITHUB_STEP_SUMMARY
