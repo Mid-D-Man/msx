@@ -63,6 +63,16 @@ A reader of this release opens versions 2, 3 and 4. Versions 2 and 3 have no rec
 
 `tests/golden` holds the 1.0 freeze. `source` has copies of the examples as they were at the freeze, `legacy` the version 2 and 3 files the earlier writers made of them, and `v4` the uncompressed files the 1.0 writer makes. `tests/golden.rs` checks that every legacy and v4 file decodes to the scene its source parses to, with nothing skipped, and that the writer still writes the v4 files byte for byte. A change that breaks the last check is a format change: it needs a new version under the rules in the specification, and `MSX_BLESS=1 cargo test --test golden` then rewrites the v4 files. The record tests in `msx-binary` cover skipping: an unknown element, def, layer effect or track drops only that record, fields appended to a body are ignored, and a body that runs past its length is an error. The CPU images of the same sources are covered under "Golden images" in [Rendering backends](rendering-backends.md#golden-images).
 
+## Numbers
+
+Coordinates, sizes, times and the other measures are stored as 32 bit floats. A reader turns each one into the 64 bit float of the shortest decimal that reads back as the same 32 bit value, so a `0.6` written in the source comes back as `0.6` and not as `0.6000000238418579`. A value with more than about seven significant digits is rounded to what 32 bits hold, which is the only loss in a compile and decode roundtrip. The same scene therefore renders the same pixels before and after compiling, and `msx info` and `toSource` print the numbers the author wrote.
+
+## Damaged files
+
+A reader never trusts a length or a count from the file. A list reserves memory for at most 4096 items up front and grows as items are actually read, a record cannot read past its own length, and an unknown value skips the record in version 4. `tests/robust.rs` cuts, overwrites and sets lengths to extreme values in each golden file thousands of times and checks that `decode` returns an error and never panics. That holds for uncompressed files.
+
+It does not yet hold for compressed ones. The MBFA decompressor indexes past the end of a cut stream in some modes, and it can try to allocate gigabytes for a damaged length. In a browser a panic ends the module and an allocation that fails ends the page, so a file from an untrusted source should not be decoded until MBFA is hardened. `cargo test --test robust -- --ignored` runs the compressed case and lists where it fails.
+
 ## Embedded media
 
 Images and audio defs store their bytes as raw bytes. The base64 text in a source file is decoded once, at parse time, and is not stored. A `source_ref` is stored as a path string through the string pool. `msx compile` checks that every shader `source_ref` resolves to a file relative to the input, so a mistyped shader path stops the build.

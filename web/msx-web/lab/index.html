@@ -1,0 +1,54 @@
+<!doctype html>
+<!-- web/msx-web/lab/index.html: the device lab. scripts/lab/stage.sh puts it next to the package and the examples. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MSX device lab</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 15px system-ui, sans-serif; margin: 0; padding: 0.8rem; background: #101218; color: #e8e8ee; }
+  h1 { font-size: 1.2rem; margin: 0 0 0.2rem; }
+  h2 { font-size: 1rem; margin: 1.2rem 0 0.4rem; color: #9db7ff; }
+  button, select { font: inherit; padding: 0.6rem 0.9rem; margin: 0.15rem 0.2rem 0.15rem 0; background: #243055; color: inherit; border: 1px solid #3b4a7a; border-radius: 6px; }
+  button:disabled { opacity: 0.5; }
+  pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12px ui-monospace, monospace; background: #181b24; padding: 0.5rem; border-radius: 6px; }
+  .row { display: flex; gap: 0.8rem; flex-wrap: wrap; align-items: flex-start; }
+  .pane { flex: 1 1 140px; min-width: 120px; }
+  .pane h3 { font-size: 0.8rem; margin: 0 0 0.2rem; color: #9aa; font-weight: normal; }
+  canvas, .svgbox img { width: 100%; height: auto; background: repeating-conic-gradient(#222 0% 25%, #2a2a2a 0% 50%) 50% / 16px 16px; display: block; }
+  #results div { display: flex; gap: 0.5rem; padding: 0.25rem 0; border-bottom: 1px solid #222838; font-size: 13px; }
+  #results .tag { flex: 0 0 3.4rem; font-weight: bold; }
+  #results .pass .tag { color: #6fd38a; }
+  #results .warn .tag { color: #f2c55a; }
+  #results .fail .tag { color: #ff6b6b; }
+  #results .skip .tag { color: #8a93a8; }
+  #results .name { flex: 1 1 auto; word-break: break-word; }
+  #results .note { color: #9aa3b8; flex: 2 1 40%; word-break: break-word; }
+  #summary { font-weight: bold; margin: 0.4rem 0; }
+  input[type=range] { width: 100%; }
+</style>
+<h1>MSX device lab</h1>
+<div id="build" style="color:#8a93a8;font-size:12px"></div>
+<div>
+  <button id="run">Run all tests</button>
+  <button id="copy" disabled>Copy report</button>
+  <button id="share" disabled>Share report</button>
+</div>
+<div id="summary">Not run yet.</div>
+<h2>Device</h2>
+<pre id="env">reading...</pre>
+<h2>Tests</h2>
+<div id="results"></div>
+<h2>Preview</h2>
+<select id="pick"></select>
+<label><input type="checkbox" id="aa" checked> GPU antialiasing</label>
+<label><input type="checkbox" id="play"> play</label>
+<input type="range" id="time" min="0" max="1" step="0.01" value="0">
+<div class="row">
+  <div class="pane"><h3>CPU canvas</h3><canvas id="cpu"></canvas></div>
+  <div class="pane"><h3>SVG</h3><div class="svgbox" id="svg"></div></div>
+  <div class="pane"><h3>WebGPU</h3><canvas id="gpu"></canvas></div>
+</div>
+<pre id="previewlog"></pre>
+<h2>Custom element</h2>
+<div id="element"></div>
+<script type="module" src="./lab.js"></script>

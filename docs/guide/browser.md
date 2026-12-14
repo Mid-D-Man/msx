@@ -81,7 +81,24 @@ The GPU filter graph (see [The GPU filter graph](rendering-backends.md#the-gpu-f
 
 ## Testing
 
-`web/msx-web/test/node.test.mjs` loads the real module in Node and checks the size and pixels of a still scene, a compile and decode roundtrip, an SVG import, the loop wrapping of an animated example, error handling for broken input, and `draw` and `MsxPlayer` against a stubbed canvas and frame clock. The WebGPU wrapper is tested for what Node can show: `MsxGpu.supported` is false, `create` rejects, and the player calls `draw` on a stand in object. The GPU renderer behind it passes its own suite natively, including a shader that comes from `register_shader_source` with no file on disk. Nothing here has run in a real browser yet, so the canvas, `ImageData`, custom element and WebGPU code is only checked through stubs and by the fact that the module compiles for `wasm32-unknown-unknown`.
+`web/msx-web/test/node.test.mjs` loads the real module in Node and checks the size and pixels of a still scene, a compile and decode roundtrip, an SVG import, the loop wrapping of an animated example, error handling for broken input, and `draw` and `MsxPlayer` against a stubbed canvas and frame clock. The WebGPU wrapper is tested for what Node can show: `MsxGpu.supported` is false, `create` rejects, and the player calls `draw` on a stand in object. The GPU renderer behind it passes its own suite natively, including a shader that comes from `register_shader_source` with no file on disk. Node cannot run the canvas, `ImageData`, custom element and WebGPU code, so those are checked through stubs and by the fact that the module compiles for `wasm32-unknown-unknown`, and by the device lab below on a real browser.
+
+## The device lab
+
+`web/msx-web/lab` is a page that runs the package through a battery of checks in whatever browser opens it, and reports what happened on the screen and as text to copy or share. `scripts/lab/stage.sh <dir>` lays it out as a static site next to the package and the examples, and two workflows start from that: `web-lab.yml` publishes the site, so a phone opens it in its own browser, and `android.yml` packs it into an app, see [Android app](android.md).
+
+The page checks, in order:
+
+- **Device**: user agent, secure context, screen, cores, memory, WebAssembly features, and for WebGPU the adapter vendor and description, features, key limits and the preferred canvas format.
+- **Module**: that the wasm loads and starts, and how long it takes.
+- **WebGPU**: that `MsxGpu.create` gives a renderer, or why not.
+- **Every example** in `examples/index.json`, each as one line: parse time, CPU render time, a compile and decode roundtrip that must render the same pixels as the source, the SVG output decoded by the browser itself, and, with WebGPU, the GPU frame read back into a canvas and compared with the CPU frame (mean level difference and share of changed pixels). Shader scenes are reported but not judged, since the CPU draws their fallback color.
+- **Animation**: that a frame at the middle of the timeline differs from the first.
+- **`<msx-view>`**: that the element loads and draws, and with `renderer="gpu"` whether it used WebGPU or fell back.
+
+`scripts/lab/headless.py <staged dir>` runs the same page in headless Firefox through Selenium and exits with an error when a test fails, so the canvas, SVG, custom element and roundtrip code runs in a real browser engine without a device. Firefox on Linux has no WebGPU, so the WebGPU rows are skipped there. `web-lab.yml` runs it before it publishes anything and uploads the report.
+
+A preview below the tests shows one example on the CPU canvas, as SVG and on WebGPU side by side, with a time slider, play, and a switch for GPU antialiasing. The report has no pass or fail for the device itself; a `WARN` means the page worked but something differed, a `FAIL` means it did not.
 
 ## Fixes and Problems
 
@@ -91,3 +108,4 @@ The GPU filter graph (see [The GPU filter graph](rendering-backends.md#the-gpu-f
 - The WebGPU path has never run in a browser. It builds, and the pieces it uses are tested natively, but surface creation, the format choice and the copy to the canvas are untried. If `MsxGpu.create` fails, the element falls back to the CPU canvas.
 - The WebGPU backend of wgpu needs the `web_sys_unstable_apis` cfg, which `scripts/web/build.sh` sets in `RUSTFLAGS`.
 - A worker based renderer is open.
+- The device lab is the first thing that runs the canvas, custom element and WebGPU code in a real browser. Its results on real devices are not recorded here yet.

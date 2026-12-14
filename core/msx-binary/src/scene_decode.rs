@@ -63,7 +63,7 @@ pub fn decode_reporting(data: &[u8]) -> io::Result<(Scene, Vec<String>)> {
     let pool = read_string_pool(payload, &mut cursor)?;
 
     // Defs
-    let mut defs: Vec<Def> = Vec::with_capacity(header.def_count as usize);
+    let mut defs: Vec<Def> = Vec::with_capacity(crate::decoder::cap(header.def_count as usize));
     for _ in 0..header.def_count {
         if let Some(def) = read_tagged(payload, &mut cursor, &mut fr, "a def", |d, c, tag, _| decode_def(d, c, tag, &pool))? {
             defs.push(def);
@@ -122,7 +122,7 @@ fn decode_animations(
     let loop_mode  = LoopMode::from_byte(read_u8(data, cursor)?);
     let track_count = read_u16(data, cursor)? as usize;
 
-    let mut tracks = Vec::with_capacity(track_count);
+    let mut tracks = Vec::with_capacity(crate::decoder::cap(track_count));
     for _ in 0..track_count {
         if let Some(track) = read_untagged(data, cursor, fr, "an animation track", |d, c, _| decode_track(d, c, pool))? {
             tracks.push(track);
@@ -141,7 +141,7 @@ fn decode_track(data: &[u8], cursor: &mut usize, pool: &[String]) -> io::Result<
         .ok_or_else(|| unknown(format!("unknown animated property byte 0x{:02x}", property_byte)))?;
 
     let kf_count = read_u16(data, cursor)? as usize;
-    let mut keyframes = Vec::with_capacity(kf_count);
+    let mut keyframes = Vec::with_capacity(crate::decoder::cap(kf_count));
     for _ in 0..kf_count {
         let time   = read_f32(data, cursor)?;
         let value  = read_f32(data, cursor)?;
@@ -230,7 +230,7 @@ fn decode_def(data: &[u8], cursor: &mut usize, tag: u8, pool: &[String]) -> io::
             let fallback_color = read_color(data, cursor)?;
 
             let uniform_count = read_u16(data, cursor)? as usize;
-            let mut uniforms = Vec::with_capacity(uniform_count);
+            let mut uniforms = Vec::with_capacity(crate::decoder::cap(uniform_count));
             for _ in 0..uniform_count {
                 let name_idx = read_u16(data, cursor)?;
                 let name = pool.get(name_idx as usize).cloned().unwrap_or_default();
@@ -273,7 +273,7 @@ fn decode_def(data: &[u8], cursor: &mut usize, tag: u8, pool: &[String]) -> io::
 
 fn read_stops(data: &[u8], cursor: &mut usize) -> io::Result<Vec<Stop>> {
     let count = read_u16(data, cursor)? as usize;
-    let mut stops = Vec::with_capacity(count);
+    let mut stops = Vec::with_capacity(crate::decoder::cap(count));
     for _ in 0..count {
         if *cursor + 8 > data.len() {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "gradient stop truncated"));
@@ -362,7 +362,7 @@ fn decode_element(data: &[u8], cursor: &mut usize, tag: u8, pool: &[String], fr:
         }
         TAG_POLYLINE | TAG_POLYGON => {
             let count = read_u32(data, cursor)? as usize;
-            let mut pts = Vec::with_capacity(count);
+            let mut pts = Vec::with_capacity(crate::decoder::cap(count));
             for _ in 0..count {
                 let (x, y) = read_point(data, cursor)?;
                 pts.push(Point::new(x, y));
@@ -456,7 +456,7 @@ fn decode_element(data: &[u8], cursor: &mut usize, tag: u8, pool: &[String], fr:
                 return Err(unknown(format!("unknown layer flags 0x{flags:02x}")));
             }
             let effect_count = read_u16(data, cursor)? as usize;
-            let mut effects = Vec::with_capacity(effect_count);
+            let mut effects = Vec::with_capacity(crate::decoder::cap(effect_count));
             for _ in 0..effect_count {
                 if let Some(fx) = read_tagged(data, cursor, fr, "a layer effect", |d, c, tag, _| read_effect_body(d, c, tag))? {
                     effects.push(fx);

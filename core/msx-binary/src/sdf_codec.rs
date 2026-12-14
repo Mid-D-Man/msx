@@ -121,14 +121,14 @@ pub fn read_sdf_tree(data: &[u8], cursor: &mut usize) -> io::Result<SdfTree> {
         }
         SDF_TAG_UNION => {
             let count = read_u16(data, cursor)? as usize;
-            let mut children = Vec::with_capacity(count);
+            let mut children = Vec::with_capacity(crate::decoder::cap(count));
             for _ in 0..count { children.push(read_sdf_tree(data, cursor)?); }
             Ok(SdfTree::Union(children))
         }
         SDF_TAG_SMOOTH_UNION => {
             let k = read_f32(data, cursor)?;
             let count = read_u16(data, cursor)? as usize;
-            let mut children = Vec::with_capacity(count);
+            let mut children = Vec::with_capacity(crate::decoder::cap(count));
             for _ in 0..count { children.push(read_sdf_tree(data, cursor)?); }
             Ok(SdfTree::SmoothUnion { children, k })
         }

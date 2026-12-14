@@ -89,6 +89,8 @@ PAGES = [
      "Every msx subcommand with its flags."),
     ("reference", "browser", "Browser package",
      "Using MSX in a web page: the wasm module, the npm package, canvas and SVG playback."),
+    ("reference", "android", "Android app",
+     "The device lab as an Android app: install it, what it reports, and how the APK is built."),
     ("reference", "svg-parity", "SVG parity",
      "Which SVG features an import keeps, which are rewritten, and the order the remaining gaps close in."),
     ("reference", "format-spec", "Full specification",

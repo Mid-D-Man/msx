@@ -35,11 +35,28 @@ pub fn read_u32(data: &[u8], cursor: &mut usize) -> io::Result<u32> {
     Ok(v)
 }
 
+/// How much to reserve for a list whose length the file claims. A damaged
+/// length must not ask for gigabytes, so the vector grows as items are read.
+pub(crate) fn cap(count: usize) -> usize {
+    count.min(4096)
+}
+
 pub fn read_f32(data: &[u8], cursor: &mut usize) -> io::Result<f64> {
     if *cursor + 4 > data.len() { return Err(eof("read_f32: unexpected eof")); }
-    let v = f32::from_le_bytes(data[*cursor..*cursor + 4].try_into().unwrap()) as f64;
+    let v = f32::from_le_bytes(data[*cursor..*cursor + 4].try_into().unwrap());
     *cursor += 4;
-    Ok(v)
+    Ok(widen(v))
+}
+
+/// The `f64` of the shortest decimal that reads back as `v`. A plain widening
+/// turns the `f32` of 0.6 into 0.6000000238418579, which prints that way and
+/// moves a render by a hair; this gives the 0.6 the source had.
+fn widen(v: f32) -> f64 {
+    if v.is_finite() {
+        v.to_string().parse().unwrap_or_else(|_| f64::from(v))
+    } else {
+        f64::from(v)
+    }
 }
 
 pub fn read_point(data: &[u8], cursor: &mut usize) -> io::Result<(f64, f64)> {
@@ -52,7 +69,7 @@ pub fn read_point(data: &[u8], cursor: &mut usize) -> io::Result<(f64, f64)> {
 
 pub fn read_string_pool(data: &[u8], cursor: &mut usize) -> io::Result<Vec<String>> {
     let count = read_u16(data, cursor)? as usize;
-    let mut pool = Vec::with_capacity(count);
+    let mut pool = Vec::with_capacity(cap(count));
     for i in 0..count {
         let len = read_u16(data, cursor)? as usize;
         if *cursor + len > data.len() {
@@ -137,7 +154,7 @@ pub fn read_transform(data: &[u8], cursor: &mut usize) -> io::Result<Transform> 
         TRANSFORM_SKEW_Y    => Ok(Transform::SkewY(read_f32(data, cursor)?)),
         TRANSFORM_MULTIPLE  => {
             let count = read_u8(data, cursor)? as usize;
-            let mut v = Vec::with_capacity(count);
+            let mut v = Vec::with_capacity(cap(count));
             for _ in 0..count { v.push(read_transform(data, cursor)?); }
             Ok(Transform::Multiple(v))
         }
@@ -196,7 +213,7 @@ pub fn read_style(data: &[u8], cursor: &mut usize, pool: &[String]) -> io::Resul
     }
     if flags & (1 << 6) != 0 {
         let count = read_u16(data, cursor)? as usize;
-        let mut da = Vec::with_capacity(count);
+        let mut da = Vec::with_capacity(cap(count));
         for _ in 0..count { da.push(read_f32(data, cursor)?); }
         s.stroke_dasharray  = if da.is_empty() { None } else { Some(da) };
         s.stroke_dashoffset = Some(read_f32(data, cursor)?).filter(|v| !v.is_nan());
@@ -232,6 +249,21 @@ mod tests {
     use super::*;
     use crate::encoder::{write_paint, write_string_pool, write_style, write_transform, intern_string};
     use msx_ast::Color;
+
+    #[test]
+    fn an_f32_reads_back_as_the_decimal_that_was_written() {
+        for v in [0.6_f64, 1.2, 0.35, 1.6, -12.5, 0.1, 1234.567, 1.0e9, 0.0, 3.0e-5] {
+            let mut buf = Vec::new();
+            crate::encoder::write_f32(&mut buf, v);
+            assert_eq!(read_f32(&buf, &mut 0).unwrap(), v, "{v}");
+        }
+        let mut buf = Vec::new();
+        crate::encoder::write_f32(&mut buf, f64::NAN);
+        assert!(read_f32(&buf, &mut 0).unwrap().is_nan());
+        let mut buf = Vec::new();
+        crate::encoder::write_f32(&mut buf, f64::INFINITY);
+        assert_eq!(read_f32(&buf, &mut 0).unwrap(), f64::INFINITY);
+    }
 
     fn roundtrip_paint(paint: Paint) {
         let mut buf  = Vec::new();

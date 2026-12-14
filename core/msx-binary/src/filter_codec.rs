@@ -111,7 +111,7 @@ fn read_fn(data: &[u8], cursor: &mut usize) -> io::Result<TransferFn> {
             if n > MAX_TRANSFER_VALUES {
                 return Err(bad(format!("a transfer table has {n} values, the limit is {MAX_TRANSFER_VALUES}")));
             }
-            let mut v = Vec::with_capacity(n);
+            let mut v = Vec::with_capacity(crate::decoder::cap(n));
             for _ in 0..n {
                 v.push(read_f32(data, cursor)?);
             }
@@ -280,7 +280,7 @@ pub fn read_graph(data: &[u8], cursor: &mut usize) -> io::Result<FilterGraph> {
     if count > MAX_FILTER_NODES {
         return Err(bad(format!("a filter graph has {count} nodes, the limit is {MAX_FILTER_NODES}")));
     }
-    let mut nodes = Vec::with_capacity(count);
+    let mut nodes = Vec::with_capacity(crate::decoder::cap(count));
     for _ in 0..count {
         let op = read_u8(data, cursor)?;
         let flags = read_u8(data, cursor)?;
@@ -319,7 +319,7 @@ pub fn read_graph(data: &[u8], cursor: &mut usize) -> io::Result<FilterGraph> {
                 if n > MAX_MERGE_INPUTS {
                     return Err(bad(format!("a merge has {n} inputs, the limit is {MAX_MERGE_INPUTS}")));
                 }
-                let mut inputs = Vec::with_capacity(n);
+                let mut inputs = Vec::with_capacity(crate::decoder::cap(n));
                 for _ in 0..n {
                     inputs.push(read_input(data, cursor)?);
                 }
@@ -363,7 +363,7 @@ pub fn read_graph(data: &[u8], cursor: &mut usize) -> io::Result<FilterGraph> {
                 if n == 0 || n > MAX_KERNEL_VALUES {
                     return Err(bad(format!("a convolve matrix of {columns} by {rows} values is outside 1 to {MAX_KERNEL_VALUES}")));
                 }
-                let mut kernel = Vec::with_capacity(n);
+                let mut kernel = Vec::with_capacity(crate::decoder::cap(n));
                 for _ in 0..n {
                     kernel.push(read_f32(data, cursor)?);
                 }
