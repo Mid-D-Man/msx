@@ -23,3 +23,4 @@ image           = { workspace = true }
 
 [dev-dependencies]
 msx-render-cpu  = { workspace = true }
+msx-parser      = { workspace = true }

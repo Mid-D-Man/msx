@@ -319,7 +319,11 @@ fn build_stroke(style: &Style, width: f32) -> Stroke {
         ..Default::default()
     };
     if let Some(ref dashes) = style.stroke_dasharray {
-        let array: Vec<f32> = dashes.iter().map(|d| *d as f32).collect();
+        let mut array: Vec<f32> = dashes.iter().map(|d| *d as f32).collect();
+        // SVG repeats an odd list to make it even; tiny-skia refuses an odd one.
+        if array.len() % 2 == 1 {
+            array.extend_from_within(..);
+        }
         if let Some(dash) = StrokeDash::new(array, style.stroke_dashoffset.unwrap_or(0.0) as f32) {
             stroke.dash = Some(dash);
         }
@@ -629,6 +633,17 @@ mod tests {
     fn rounded_rect_keeps_the_same_overall_extent() {
         let path = build_rect_path(&dummy_rect(Some(12.0), None)).unwrap();
         assert!((path.bounds().width() - 100.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn an_odd_dash_array_is_repeated_not_dropped() {
+        let style = Style { stroke_dasharray: Some(vec![6.0]), stroke_width: Some(4.0), ..Style::default() };
+        let stroke = build_stroke(&style, 4.0);
+        assert!(stroke.dash.is_some(), "a one entry array is a dash of 6 and a gap of 6");
+        let odd = Style { stroke_dasharray: Some(vec![9.0, 5.0, 3.0]), ..Style::default() };
+        assert!(build_stroke(&odd, 4.0).dash.is_some());
+        let negative = Style { stroke_dasharray: Some(vec![4.0, -1.0]), ..Style::default() };
+        assert!(build_stroke(&negative, 4.0).dash.is_none(), "a negative entry makes the stroke solid");
     }
 
     #[test]

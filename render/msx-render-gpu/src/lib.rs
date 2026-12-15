@@ -57,6 +57,7 @@
 //! Layer-specific, they're gaps everywhere in this crate).
 
 mod context;
+mod dash;
 mod effects;
 mod filter_graph;
 mod gradient;

@@ -37,11 +37,11 @@ use lyon::path::path::Builder as LyonPathBuilder;
 use lyon::path::Path as LyonPath;
 use lyon::tessellation::{
     BuffersBuilder, FillOptions, FillRule as LyonFillRule, FillTessellator, FillVertex,
-    StrokeOptions, StrokeTessellator, StrokeVertex, VertexBuffers,
+    LineCap as LyonCap, LineJoin as LyonJoin, StrokeOptions, StrokeTessellator, StrokeVertex, VertexBuffers,
 };
 
 use msx_ast::{
-    path::PathCommand, Color, Def, Element, FillRule, Line, Matrix2D, Paint, Polyline, Rect,
+    path::PathCommand, Color, Def, Element, FillRule, Line, LineCap, LineJoin, Matrix2D, Paint, Polyline, Rect,
     Scene, Style, Use,
 };
 
@@ -361,14 +361,43 @@ fn stroke_with_paint(path: &LyonPath, style: &Style, transform: Matrix2D, canvas
         return;
     }
     let opacity = style.opacity.unwrap_or(1.0) * style.stroke_opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+    let options = stroke_options(style, width);
+    let dashed;
+    let path = match crate::dash::pattern(style.stroke_dasharray.as_deref().unwrap_or(&[]), style.stroke_dashoffset.unwrap_or(0.0)) {
+        Some((lengths, offset)) => {
+            dashed = crate::dash::dash_path(path, &lengths, offset);
+            &dashed
+        }
+        None => path,
+    };
     match resolve_paint(stroke, opacity, defs, bbox) {
-        Some(ResolvedPaint::Flat(rgba)) => stroke_path(path, rgba, width, transform, canvas, &mut batch.buffers),
+        Some(ResolvedPaint::Flat(rgba)) => stroke_path(path, rgba, &options, transform, canvas, &mut batch.buffers),
         Some(ResolvedPaint::Gradient(desc, uv)) => {
             let grad = batch.push_gradient(*desc);
-            stroke_path_gradient(path, width, grad, uv, transform, canvas, &mut batch.buffers);
+            stroke_path_gradient(path, &options, grad, uv, transform, canvas, &mut batch.buffers);
         }
         None => {}
     }
+}
+
+/// The width, caps, joins and miter limit of a style. A miter limit below 1 is
+/// not valid in SVG and gives the default of 4.
+fn stroke_options(style: &Style, width: f32) -> StrokeOptions {
+    let cap = match style.stroke_linecap.unwrap_or(LineCap::Butt) {
+        LineCap::Butt => LyonCap::Butt,
+        LineCap::Round => LyonCap::Round,
+        LineCap::Square => LyonCap::Square,
+    };
+    let join = match style.stroke_linejoin.unwrap_or(LineJoin::Miter) {
+        LineJoin::Miter => LyonJoin::Miter,
+        LineJoin::Round => LyonJoin::Round,
+        LineJoin::Bevel => LyonJoin::Bevel,
+    };
+    // Lyon compares half the miter length with the limit, so it takes half of the
+    // SVG value, and it refuses anything under 1. A limit under 2 therefore acts
+    // as 2: the joins that differ are the ones between those two ratios.
+    let miter = (style.stroke_miterlimit.filter(|m| m.is_finite() && *m >= 1.0).unwrap_or(4.0) / 2.0).max(1.0) as f32;
+    StrokeOptions::default().with_line_width(width).with_line_cap(cap).with_line_join(join).with_miter_limit(miter)
 }
 
 /// A paint ready to tessellate with.
@@ -473,12 +502,11 @@ fn fill_path_gradient(path: &LyonPath, fill_rule: LyonFillRule, grad: u32, uv: U
     );
 }
 
-fn stroke_path_gradient(path: &LyonPath, width: f32, grad: u32, uv: UvMap, transform: Matrix2D, canvas: (f32, f32), buffers: &mut VertexBuffers<Vertex, u32>) {
+fn stroke_path_gradient(path: &LyonPath, options: &StrokeOptions, grad: u32, uv: UvMap, transform: Matrix2D, canvas: (f32, f32), buffers: &mut VertexBuffers<Vertex, u32>) {
     let mut tess = StrokeTessellator::new();
-    let options = StrokeOptions::default().with_line_width(width);
     let _ = tess.tessellate_path(
         path,
-        &options,
+        options,
         &mut BuffersBuilder::new(buffers, |v: StrokeVertex| gradient_vertex(v.position().x, v.position().y, grad, uv, transform, canvas)),
     );
 }
@@ -491,19 +519,11 @@ fn gradient_vertex(x: f32, y: f32, grad: u32, uv: UvMap, transform: Matrix2D, ca
     Vertex { position: to_clip_space(tx, ty, canvas.0, canvas.1), color: [1.0, 1.0, 1.0, 1.0], uv: uv.apply(x, y), grad }
 }
 
-fn stroke_path(path: &LyonPath, rgba: [f32; 4], width: f32, transform: Matrix2D, canvas: (f32, f32), buffers: &mut VertexBuffers<Vertex, u32>) {
+fn stroke_path(path: &LyonPath, rgba: [f32; 4], options: &StrokeOptions, transform: Matrix2D, canvas: (f32, f32), buffers: &mut VertexBuffers<Vertex, u32>) {
     let mut tess = StrokeTessellator::new();
-    // BUGFIX: lyon's `StrokeOptions` is `#[non_exhaustive]` (confirmed
-    // against the published lyon_tessellation 1.0.20 source), so the old
-    // `StrokeOptions { line_width: width, ..StrokeOptions::default() }`
-    // struct-update syntax doesn't compile at all from outside the crate —
-    // non_exhaustive blocks that even with `..Default::default()` filling
-    // every other field. The crate's own builder method is the intended
-    // replacement.
-    let options = StrokeOptions::default().with_line_width(width);
     let _ = tess.tessellate_path(
         path,
-        &options,
+        options,
         &mut BuffersBuilder::new(buffers, |v: StrokeVertex| {
             vertex_from_point(v.position().x, v.position().y, rgba, transform, canvas)
         }),

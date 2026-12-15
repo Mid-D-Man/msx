@@ -15,6 +15,7 @@ The CPU renderer rasterizes with `tiny-skia`, and evaluates signed distance fiel
 | Feature | SVG | CPU | GPU |
 |---|---|---|---|
 | Rect, circle, ellipse, line, polyline, polygon, path | yes | yes | yes |
+| Stroke dashes, caps, joins and miter limit | yes | yes | yes, see "GPU strokes" below |
 | Text | yes | yes, Noto Sans only | yes, Noto Sans only |
 | Image | yes | yes | yes |
 | Group, use | yes | yes | yes, but a `use` of an `sdf` node, splat or image draws nothing |
@@ -85,7 +86,7 @@ The tests in `filter_graph.rs` draw the same scene through the CPU renderer and 
 
 ### Golden images
 
-`tests/golden/png` holds what the CPU renderer draws for each frozen source in `tests/golden/source`, at the canvas size and at time zero. `render/msx-render-cpu/tests/golden.rs` renders every source again and compares straight RGBA pixels. A pixel counts as changed when a channel moves by more than 3 levels, and an image fails when more than 0.1 percent of its pixels changed. The failure lists each image with its changed pixel count and the largest change. A deliberate rendering change is accepted with `MSX_BLESS=1 cargo test -p msx-render-cpu --test golden`, which rewrites the images. The sources load files such as images relative to `tests/golden/source`, so `tests/golden/source/assets` holds a copy of what they reference. Shaders draw their fallback color on the CPU, so the shader files are not copied.
+`tests/golden/png` holds what the CPU renderer draws for each frozen source in `tests/golden/source`, at the canvas size and at time zero. `render/msx-render-cpu/tests/golden.rs` renders every source again and compares straight RGBA pixels. A pixel counts as changed when a channel moves by more than 3 levels, and an image fails when more than 0.1 percent of its pixels changed. The failure lists each image with its changed pixel count and the largest change. `render/msx-render-gpu/tests/golden.rs` draws the same sources on the GPU and compares them with these images, except the shader scenes, whose CPU picture is a fallback color. A picture fails when the mean difference per channel passes 3 levels; the largest today is about 1.1. It skips when there is no GPU adapter, and runs on software Vulkan in CI. A deliberate rendering change is accepted with `MSX_BLESS=1 cargo test -p msx-render-cpu --test golden`, which rewrites the images. The sources load files such as images relative to `tests/golden/source`, so `tests/golden/source/assets` holds a copy of what they reference. Shaders draw their fallback color on the CPU, so the shader files are not copied.
 
 ### GPU edge antialiasing
 
@@ -94,6 +95,16 @@ Shapes, text and shader filled shapes are tessellated into triangles, and a tria
 The same passes draw the shapes of a layer, so layer buffers, `clip_path` masks and the root target all get soft edges. SDF nodes and splats already shade their own edges, an image is a textured rectangle, and layer composites cover whole pixels, so none of those use samples. The shader fill pass of an SDF node or a splat draws into a scratch color target and also stays single sample.
 
 `GpuRenderer::set_antialiasing(false)` turns it off, `msx rasterize-gpu --no-antialias` and `msx animate-gpu --no-antialias` do the same from the command line, and `MsxGpu.antialias = false` in the browser package. Each multisampled pass costs one copy of the target into the scratch texture and four samples of fill, which is why a scene with many separate runs of shapes is where it shows. The tests in `msaa.rs` check that edges get partial pixels, that pixels away from an edge do not change, that a later pass keeps what an earlier one drew, that a shader filled shape is softened too, and that the result is closer to the CPU picture than the hard edged one.
+
+### GPU strokes
+
+Lyon strokes whole paths with a width, caps, a join and a miter limit, and `vector.rs` hands it all four from the style: `stroke_linecap`, `stroke_linejoin` and `stroke_miterlimit` (default 4). Until version 51 it set only the width, so every GPU stroke was a butt capped, mitered solid line, and the dashed and round capped strokes in an example looked plain next to the CPU picture.
+
+Lyon has no dashes, so `dash.rs` cuts the path into them first. It measures each subpath with `PathMeasurements`, walks the pattern along it from `stroke_dashoffset`, and copies each dash out as a piece of the path with `split_range`, so the pieces keep their curves and get the caps and joins of the style. As in SVG the pattern starts again at each subpath, an odd list is repeated to make it even, and a negative entry or a list of zeros leaves the stroke solid. A zero length dash becomes a tiny sliver along the path, which a round cap turns into a dot and a square cap into a square. A path that would need more than 20000 dashes keeps the first 20000 and is solid after that.
+
+Lyon compares half the miter length with the limit, so the GPU passes half of the SVG value, and lyon refuses a limit under 1. A limit under 2 therefore acts as 2: only joins whose ratio lies between the two come out mitered where SVG would bevel them.
+
+The CPU renderer repeats an odd dash list too. It did not before version 51, because tiny-skia refuses an odd list and the stroke was drawn solid. tiny-skia also measures the length of a curve coarsely, so on a dashed circle a dash can sit up to a pixel from the angle where the GPU puts it, and the GPU one is the exact one.
 
 ### GPU shadows and glows
 
